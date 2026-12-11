@@ -1,0 +1,143 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: canal-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-canal_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-canal_password_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-canalplus_crm}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - canal_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-canal_user} -d ${POSTGRES_DB:-canalplus_crm}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: canal-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - canal_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  evolution-api:
+    image: evoapicloud/evolution-api:v2.3.6
+    container_name: canal-evolution-api
+    restart: unless-stopped
+    ports:
+      - "${EVOLUTION_PORT:-8081}:8080"
+    environment:
+      SERVER_URL: http://evolution-api:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-CANAL_EVO_KEY_2026_CHANGE_ME}
+      WPP_LID_MODE: "false"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-canal_user}:${POSTGRES_PASSWORD:-canal_password_2026}@postgres:5432/${POSTGRES_DB:-canalplus_crm}?schema=evolution
+      DATABASE_ENABLED: "true"
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_REDIS_URI: redis://redis:6379/3
+      CACHE_REDIS_PREFIX_KEY: canal_evolution
+      # Webhook Global - livraison directe au backend Docker interne
+      WEBHOOK_GLOBAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_URL: http://backend:3001/webhooks/whatsapp
+      WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS: "false"
+      WEBHOOK_EVENTS_MESSAGES_UPSERT: "true"
+      WEBHOOK_EVENTS_MESSAGES_UPDATE: "true"
+      WEBHOOK_EVENTS_CONNECTION_UPDATE: "true"
+    volumes:
+      - canal_evolution_instances:/evolution/instances
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile
+    container_name: canal-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-3002}:3001"
+    environment:
+      PORT: 3001
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-canal_user}:${POSTGRES_PASSWORD:-canal_password_2026}@postgres:5432/${POSTGRES_DB:-canalplus_crm}?schema=public
+      REDIS_URL: redis://redis:6379/2
+      JWT_SECRET: ${JWT_SECRET:-canalplus_crm_jwt_secret_change_in_prod_2026}
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-3-5-haiku-20241022}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      EVOLUTION_API_URL: http://evolution-api:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-CANAL_EVO_KEY_2026_CHANGE_ME}
+      EVOLUTION_INSTANCE_NAME: ${EVOLUTION_INSTANCE_NAME:-canalplus-main}
+      EVOLUTION_WEBHOOK_SECRET: ${EVOLUTION_WEBHOOK_SECRET:-canal_evolution_secret_token_2026}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:-}
+      HUBSPOT_PIPELINE_ID: ${HUBSPOT_PIPELINE_ID:-4352514296}
+      HUBSPOT_PIPELINE_SYNC_ENABLED: ${HUBSPOT_PIPELINE_SYNC_ENABLED:-false}
+      HUBSPOT_DRY_RUN: ${HUBSPOT_DRY_RUN:-false}
+      SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-120}
+    volumes:
+      - canal_catalogues_data:/app/public/catalogues
+      - canal_backups_data:/app/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./apps/frontend
+      dockerfile: Dockerfile
+    container_name: canal-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3005}:80"
+    depends_on:
+      - backend
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: canal-caddy
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-8088}:80"
+      - "${CADDY_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile
+      - canal_caddy_data:/data
+      - canal_caddy_config:/config
+    depends_on:
+      - frontend
+      - backend
+
+volumes:
+  canal_postgres_data:
+  canal_redis_data:
+  canal_evolution_instances:
+  canal_caddy_data:
+  canal_caddy_config:
+  canal_catalogues_data:
+  canal_backups_data:
+

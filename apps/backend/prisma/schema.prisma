@@ -1,0 +1,346 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Lead {
+  id                    String    @id @default(cuid())
+  phone                 String    @unique
+  realPhone             String?   // Vrai numéro de téléphone si le contact utilise un identifiant masqué (@lid)
+  whatsappLid           String?   // Identifiant LID WhatsApp natif (@lid)
+  firstName             String?
+  lastName              String?
+  email                 String?
+  company               String?
+  source                String    @default("whatsapp")
+  campaign              String?
+  customerType          String?   // Particulier, Couple, Famille, Groupe, Entreprise, Ecole, ONG, Administration, Inconnu
+  conversationStage     String    @default("NEW_CONTACT") // NEW_CONTACT, DISCOVERY, QUALIFICATION, RECOMMENDATION, OBJECTION_HANDLING, CONVERSION, CUSTOMER
+  intent                String?   // Decouverte, Information, Reservation, SAV, Autre
+  need                  String?
+  participantsCount     Int?
+  preferredDate         String?
+  budget                String?
+  recommendedOffer      String?
+  quotedPrice           String?   // Prix communiqué au prospect pour l'offre (ex: "75 000 FCFA / pers")
+  estimatedAmount       Int?      // Montant total estimé du deal en FCFA (pour tri, export, pipeline)
+  closingNotes          String?   // Notes internes du closer (jamais envoyées au prospect)
+  productIdentified     Boolean   @default(false)
+  purchaseIntent        String?   // information, interesse, demande_prix, veut_reserver
+  availabilityConfirmed Boolean   @default(false)
+  productStandard       Boolean   @default(false)
+  customRequest         Boolean   @default(false)
+  isB2B                 Boolean   @default(false)
+  isVip                 Boolean   @default(false)
+  interactionLevel      String?   // repond_peu, dialogue_actif, fournit_toutes_infos
+  objections            String[]  @default([])
+  qualificationScore    Int       @default(0)
+  leadStatus            String?   // Prospect froid, Prospect tiede, Prospect qualifie, Opportunite chaude
+  nextStep              String?   // Nurturing, Continuer qualification, Landing Page, Paiement, Conseiller humain
+  aiDisabled            Boolean   @default(false)
+  assignedAgentId       String?
+  hubspotContactId      String?
+  hubspotDealId         String?
+  hubspotSyncStatus     String    @default("pending") // pending | synced | failed
+  hubspotLastError      String?
+
+  // ── Module Closing, Conversion Client & Commissions ──
+  isClient              Boolean   @default(false) // Prospect officiellement converti en Client payant
+  convertedAt           DateTime?
+  convertedById         String?
+  closedAmount          Int?      // Montant réellement encaissé validé en FCFA
+  commissionRate        Float?    // Taux de commission appliqué lors de la vente (ex: 5.0 pour 5%)
+  commissionAmount      Int?      // Montant de la commission acquise par le closer en FCFA
+  paymentReference      String?   // Mode ou référence de paiement lors de la conversion
+  closingChecklist      Json?     // Checklist guidée des 6 étapes de prospection vers la vente
+  lastCallAt            DateTime? // Date du dernier appel passé par le closer
+  lastCallOutcome       String?   // Résultat du dernier appel
+  callsCount            Int       @default(0) // Nombre total d'appels passés sur ce prospect
+
+  // ── Module de relance ──
+  optOut                Boolean   @default(false) // Le prospect a demandé à ne plus être contacté (STOP)
+  optOutAt              DateTime?
+  followUpPaused        Boolean   @default(false) // Relances automatiques désactivées pour ce lead
+  followUpCount         Int       @default(0)     // Nb de relances auto envoyées depuis la dernière réponse du prospect
+  lastFollowUpAt        DateTime?
+  lastInboundAt         DateTime?
+  lastOutboundAt        DateTime?
+
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  messages              Message[]
+  followUps             FollowUp[]
+  commercialRequests    CommercialRequest[]
+  callLogs              CallLog[]
+  closerTasks           CloserTask[]
+  assignedAgent         User?     @relation(fields: [assignedAgentId], references: [id])
+
+  @@index([assignedAgentId, qualificationScore])
+  @@index([isClient, convertedAt])
+  @@index([createdAt])
+}
+
+model CallLog {
+  id              String    @id @default(cuid())
+  leadId          String
+  lead            Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  closerId        String?
+  closer          User?     @relation(fields: [closerId], references: [id], onDelete: SetNull)
+  channel         String    @default("CALL_OUTBOUND") // CALL_OUTBOUND | WHATSAPP_CALL | CALL_INBOUND | MEETING | NOTE
+  outcome         String    @default("ANSWERED_INTERESTED") // ANSWERED_INTERESTED | ANSWERED_CALLBACK | ANSWERED_OBJECTION | NO_ANSWER | UNREACHABLE | CLOSED_WON | CLOSED_LOST
+  durationSec     Int?      // Durée approximative en secondes (optionnel)
+  summary         String    // Compte-rendu de l'appel / de la communication
+  nextCallbackAt  DateTime? // Date et heure programmées pour le prochain rappel
+  createdAt       DateTime  @default(now())
+
+  @@index([leadId, createdAt])
+  @@index([closerId, createdAt])
+}
+
+model CloserTask {
+  id              String    @id @default(cuid())
+  leadId          String
+  lead            Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  closerId        String?
+  closer          User?     @relation(fields: [closerId], references: [id], onDelete: SetNull)
+  title           String
+  description     String?
+  type            String    @default("CALL_BACK") // FIRST_CALL | CALL_BACK | SEND_QUOTE | HANDLE_OBJECTION | FOLLOW_UP_PAYMENT | CUSTOM
+  priority        String    @default("MEDIUM")    // HIGH | MEDIUM | LOW
+  status          String    @default("TODO")      // TODO | DONE | CANCELLED
+  dueAt           DateTime
+  completedAt     DateTime?
+  notifiedAt      DateTime? // Horodatage de notification temps réel envoyée au closer
+  isRead          Boolean   @default(false)
+  createdById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([closerId, status, dueAt])
+  @@index([leadId, status])
+}
+
+model CommercialRequest {
+  id                 String    @id @default(cuid())
+  requestKey         String    @unique // Clé stable unique d'une demande commerciale (ex: req_<leadId>_<seq>)
+  reference          String    @unique // Référence interne non sensible utilisée dans dealname ("Demande WhatsApp - <reference>")
+  leadId             String
+  lead               Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  hubspotContactId   String?
+  hubspotDealId      String?   @unique
+  pipelineId         String    @default("4352514296")
+  requestedStage     String    @default("NOUVELLE_DEMANDE") // Clé d'étape demandée (NOUVELLE_DEMANDE..PERDUE)
+  syncedStage        String?   // Clé d'étape effectivement synchronisée dans HubSpot
+  remoteStageId      String?   // Dernier ID d'étape observé dans HubSpot (détection modification manuelle)
+  syncStatus         String    @default("pending") // pending | creating | uncertain_creation | synced | retry_scheduled | failed_permanent | manual_override | simulated
+  attempts           Int       @default(0)
+  nextRetryAt        DateTime?
+  lastError          String?
+  lastCorrelationId  String?
+  lockedBy           String?
+  lockedUntil        DateTime?
+  paymentVerified    Boolean   @default(false)
+  paymentVerifiedBy  String?
+  paymentVerifiedAt  DateTime?
+  paymentReference   String?
+  bookingConfirmed   Boolean   @default(false)
+  offerSentAt        DateTime?
+  isTest             Boolean   @default(false)
+  lastEventAt        DateTime  @default(now())
+  lastSyncedAt       DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([leadId, createdAt])
+  @@index([syncStatus, nextRetryAt])
+}
+
+model FollowUp {
+  id            String    @id @default(cuid())
+  leadId        String
+  lead          Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  type          String    @default("manual") // auto | manual
+  step          Int       @default(0)        // Rang de la relance automatique (1, 2, 3...)
+  status        String    @default("pending") // pending | sent | cancelled | failed | skipped
+  scheduledAt   DateTime
+  sentAt        DateTime?
+  message       String
+  error         String?
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status, scheduledAt])
+  @@index([leadId])
+}
+
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model Message {
+  id                String   @id @default(cuid())
+  leadId            String
+  lead              Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  direction         String   // inbound | outbound
+  content           String
+  messageType       String   @default("text")
+  whatsappMessageId String?  @unique
+  sentByAgentId     String?
+  createdAt         DateTime @default(now())
+
+  @@index([leadId, createdAt])
+}
+
+model User {
+  id                   String    @id @default(cuid())
+  email                String    @unique
+  passwordHash         String
+  name                 String
+  role                 String    @default("agent") // admin | agent (closer)
+  isActive             Boolean      @default(true)    // Actif pour recevoir des leads à tour de rôle
+  closerSegment        String       @default("GENERAL") // GENERAL (B2C à tour de rôle) | B2B_ONLY (Clients B2B à part) | SPECIFIC_OFFERS (Offres dédiées)
+  customCommissionRate Float?                      // Taux de commission spécifique (si différent du taux global)
+  specialtyOffers      String[]  @default([])      // Critères d'offres dédiées (optionnel)
+  lastAssignedAt       DateTime?                   // Horodatage dernière attribution automatique (round-robin)
+  createdAt            DateTime     @default(now())
+  leads                Lead[]
+  callLogs             CallLog[]
+  closerTasks          CloserTask[]
+  canalSubscribers     CanalSubscriber[]   @relation("AssignedCanalSubscribers")
+  managedSubscriptions CanalSubscription[] @relation("ManagedCanalSubscriptions")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entityId  String
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model PromptTemplate {
+  id          String   @id @default(cuid())
+  name        String                          // Ex: "ICT Tourisme", "Campagne Facebook Kribi"
+  slug        String   @unique                // identifiant unique machine
+  description String?                         // Description courte
+  prompt      String                          // Le contenu du system prompt
+  isActive    Boolean  @default(false)        // Un seul template actif à la fois
+  isDefault   Boolean  @default(false)        // Template par défaut (non supprimable)
+  campaign    String?                         // Nom de campagne associée (optionnel)
+  version     String   @default("1.0.0")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODULE CANAL+ : Gestion des abonnés, échéances, notifications WhatsApp
+// et routage des intentions de paiement vers le gestionnaire de réabonnement
+// ═══════════════════════════════════════════════════════════════════════════
+
+model CanalSubscriber {
+  id                     String              @id @default(cuid())
+  phone                  String              @unique
+  realPhone              String?
+  whatsappLid            String?
+  fullName               String
+  preferredPaymentMethod String?             // ORANGE_MONEY | MTN_MOMO | CASH | BANK_TRANSFER
+  notes                  String?
+  optOut                 Boolean             @default(false)
+  optOutAt               DateTime?
+  lastInboundAt          DateTime?
+  lastOutboundAt         DateTime?
+  assignedAgentId        String?
+  assignedAgent          User?               @relation("AssignedCanalSubscribers", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+
+  subscriptions          CanalSubscription[]
+  reminders              CanalReminder[]
+  messages               CanalMessage[]
+
+  @@index([assignedAgentId])
+}
+
+model CanalSubscription {
+  id                String          @id @default(cuid())
+  subscriberId      String
+  subscriber        CanalSubscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  decoderNumber     String          // Numéro de carte / décodeur Canal+
+  bouquet           String          // ACCESS | ACCESS+ | EVASION | EVASION+ | TOUT CANAL+ | ...
+  durationMonths    Int             @default(1)
+  amountFcfa        Int             @default(5000)
+  startDate         DateTime        // Jour d'abonnement
+  endDate           DateTime        // Date d'échéance / coupure
+  status            String          @default("ACTIVE") // ACTIVE | EXPIRING_SOON | EXPIRED | RENEWED | CANCELLED
+  renewalIntent     String          @default("NONE")   // NONE | PENDING_REPLY | WILL_PAY | CHANGE_BOUQUET | POSTPONED | REFUSED | PAID_CONFIRMED
+  intentDetectedAt  DateTime?
+  intentSummary     String?
+  requestedBouquet  String?
+  promisedPayDate   DateTime?
+  paymentManagerId  String?
+  paymentManager    User?           @relation("ManagedCanalSubscriptions", fields: [paymentManagerId], references: [id], onDelete: SetNull)
+  forwardedAt       DateTime?
+  paidAt            DateTime?
+  paidAmountFcfa    Int?
+  paymentMethod     String?
+  paymentReference  String?
+  lastReminderType  String?         // J_MINUS_4 | J_MINUS_3 | J_MINUS_1 | J_PLUS_1 | MANUAL
+  lastRemindedAt    DateTime?
+  reminderCount     Int             @default(0)
+  renewedFromId     String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  reminders         CanalReminder[]
+
+  @@index([endDate, status])
+  @@index([renewalIntent, paymentManagerId])
+  @@index([subscriberId, createdAt])
+  @@index([decoderNumber])
+}
+
+model CanalReminder {
+  id             String            @id @default(cuid())
+  subscriptionId String
+  subscription   CanalSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  subscriberId   String
+  subscriber     CanalSubscriber   @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  reminderType   String            // J_MINUS_4 | J_MINUS_3 | J_MINUS_1 | J_PLUS_1 | MANUAL | CONFIRMATION
+  status         String            @default("pending") // pending | sent | skipped | failed
+  scheduledAt    DateTime
+  sentAt         DateTime?
+  message        String
+  error          String?
+  createdById    String?
+  createdAt      DateTime          @default(now())
+
+  @@index([subscriptionId, reminderType])
+  @@index([status, scheduledAt])
+}
+
+model CanalMessage {
+  id                String          @id @default(cuid())
+  subscriberId      String
+  subscriber        CanalSubscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  subscriptionId    String?
+  direction         String          // inbound | outbound
+  content           String
+  messageType       String          @default("text")
+  whatsappMessageId String?         @unique
+  detectedIntent    String?
+  sentByAgentId     String?
+  createdAt         DateTime        @default(now())
+
+  @@index([subscriberId, createdAt])
+}

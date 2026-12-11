@@ -1,0 +1,16 @@
+{
+  "filename": "ict-backup-2026-12-10_16-20-41-auto.json.gz",
+  "createdAt": "2026-12-10T15:20:41.248Z",
+  "trigger": "auto",
+  "sizeBytes": 3865,
+  "sizeFormatted": "3.8 Ko",
+  "counts": {
+    "leads": 0,
+    "clients": 0,
+    "messages": 0,
+    "callLogs": 0,
+    "tasks": 0,
+    "followUps": 0,
+    "users": 6
+  }
+}
