@@ -7,8 +7,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-canal_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-canal_password_2026}
       POSTGRES_DB: ${POSTGRES_DB:-canalplus_crm}
-    ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+    # Réseau Docker interne uniquement (évite tout conflit de port sur le VPS)
     volumes:
       - canal_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -21,8 +20,7 @@ services:
     image: redis:7-alpine
     container_name: canal-redis
     restart: unless-stopped
-    ports:
-      - "${REDIS_PORT:-6380}:6379"
+    # Réseau Docker interne uniquement (évite tout conflit de port sur le VPS)
     volumes:
       - canal_redis_data:/data
     healthcheck:
@@ -36,7 +34,7 @@ services:
     container_name: canal-evolution-api
     restart: unless-stopped
     ports:
-      - "${EVOLUTION_PORT:-8081}:8080"
+      - "127.0.0.1:${EVOLUTION_PORT:-8081}:8080"
     environment:
       SERVER_URL: http://evolution-api:8080
       AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-CANAL_EVO_KEY_2026_CHANGE_ME}
@@ -74,7 +72,7 @@ services:
     container_name: canal-backend
     restart: unless-stopped
     ports:
-      - "${BACKEND_PORT:-3002}:3001"
+      - "127.0.0.1:${BACKEND_PORT:-3002}:3001"
     environment:
       PORT: 3001
       NODE_ENV: production
@@ -113,7 +111,7 @@ services:
     container_name: canal-frontend
     restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-3005}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-3005}:80"
     depends_on:
       - backend
 
