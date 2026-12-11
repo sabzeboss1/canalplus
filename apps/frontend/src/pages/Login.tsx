@@ -39,9 +39,9 @@ export const Login: React.FC = () => {
         {/* Logo & Titre */}
         <div className="text-center space-y-2">
           <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center mx-auto shadow-xl shadow-emerald-900/40">
-            <span className="text-2xl font-black text-white">ICT</span>
+            <span className="text-2xl font-black text-white">C+</span>
           </div>
-          <h1 className="text-xl font-extrabold text-white tracking-tight mt-3">Inside Cameroon Tourism</h1>
+          <h1 className="text-xl font-extrabold text-white tracking-tight mt-3">Espace Canal+</h1>
           <p className="text-xs text-slate-400">Espace Sécurisé — Closing Commercial & Administration</p>
         </div>
 

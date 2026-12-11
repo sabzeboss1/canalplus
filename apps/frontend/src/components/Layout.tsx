@@ -238,10 +238,10 @@ export const Layout: React.FC = () => {
           <div className="p-5 border-b border-slate-800/80 flex items-center justify-between">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-900/30">
-                <span className="text-xl font-black text-white">ICT</span>
+                <span className="text-xl font-black text-white">C+</span>
               </div>
               <div>
-                <h1 className="font-bold text-sm tracking-wide text-white leading-tight">Inside Cameroon</h1>
+                <h1 className="font-bold text-sm tracking-wide text-white leading-tight">Espace Canal+</h1>
                 <div className="flex items-center space-x-1.5 mt-0.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
                   <span className="text-xs text-emerald-400 font-medium">WhatsApp AI</span>
@@ -347,9 +347,9 @@ export const Layout: React.FC = () => {
               <div className="flex items-center justify-between pb-4 border-b border-slate-800">
                 <div className="flex items-center space-x-3">
                   <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-lg">
-                    <span className="text-lg font-black text-white">ICT</span>
+                    <span className="text-lg font-black text-white">C+</span>
                   </div>
-                  <span className="font-bold text-sm text-white">Inside Cameroon</span>
+                  <span className="font-bold text-sm text-white">Espace Canal+</span>
                 </div>
                 <button
                   onClick={() => setMobileMenuOpen(false)}
@@ -440,7 +440,7 @@ export const Layout: React.FC = () => {
             {/* Titre sur mobile */}
             <div className="flex md:hidden items-center space-x-2">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-              <span className="text-xs font-bold text-white">ICT Bot</span>
+              <span className="text-xs font-bold text-white">Espace Canal+</span>
             </div>
 
             {/* Indicateur Socket temps réel */}
