@@ -1,0 +1,50 @@
+# ==============================================================================
+# Configuration Apache VirtualHost pour https://canal.bossseo.net/
+# (Coexiste sans conflit avec d'autres instances Docker sur le même VPS)
+# ==============================================================================
+# Emplacement sur Ubuntu / Debian :
+# /etc/apache2/sites-available/canal.bossseo.net.conf
+#
+# Modules Apache requis :
+# sudo a2enmod proxy proxy_http proxy_wstunnel rewrite ssl headers
+#
+# Activation :
+# sudo a2ensite canal.bossseo.net.conf
+# sudo apache2ctl configtest
+# sudo systemctl reload apache2
+#
+# Activation SSL Let's Encrypt :
+# sudo certbot --apache -d canal.bossseo.net
+# ==============================================================================
+
+<VirtualHost *:80>
+    ServerName canal.bossseo.net
+    ServerAdmin admin@bossseo.net
+
+    ProxyPreserveHost On
+    ProxyRequests Off
+
+    # 1. WebSockets temps réel (Socket.IO) -> Backend Docker port 3002
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} =websocket [NC]
+    RewriteRule ^/socket.io/(.*) ws://127.0.0.1:3002/socket.io/$1 [P,L]
+
+    # 2. API Backend -> Port 3002
+    ProxyPass /api/ http://127.0.0.1:3002/api/
+    ProxyPassReverse /api/ http://127.0.0.1:3002/api/
+
+    # 3. Webhooks WhatsApp Evolution API -> Port 3002
+    ProxyPass /webhooks/ http://127.0.0.1:3002/webhooks/
+    ProxyPassReverse /webhooks/ http://127.0.0.1:3002/webhooks/
+
+    # 4. Socket.IO polling -> Port 3002
+    ProxyPass /socket.io/ http://127.0.0.1:3002/socket.io/
+    ProxyPassReverse /socket.io/ http://127.0.0.1:3002/socket.io/
+
+    # 5. Interface Frontend React (Nginx Docker) -> Port 3005
+    ProxyPass / http://127.0.0.1:3005/
+    ProxyPassReverse / http://127.0.0.1:3005/
+
+    ErrorLog ${APACHE_LOG_DIR}/canal.bossseo.net_error.log
+    CustomLog ${APACHE_LOG_DIR}/canal.bossseo.net_access.log combined
+</VirtualHost>

@@ -93,12 +93,12 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
             console.log(`[Webhook] LID DIAGNOSTIC — key:`, JSON.stringify(key));
             console.log(`[Webhook] LID DIAGNOSTIC — data.senderPn: ${data.senderPn || 'N/A'}, data.participant: ${data.participant || 'N/A'}, data.sender: ${data.sender || 'N/A'}, data.messageTimestamp: ${data.messageTimestamp || 'N/A'}`);
 
-            // Source 1 : senderPn — champ ajouté par certaines versions d'Evolution API v2 / Baileys
-            // Contient le vrai numéro de téléphone au format international (ex: "237699112233")
-            const senderPn = key.senderPn || data.senderPn || data.verifiedBizName;
+            // Source 1 : remoteJidAlt / senderPn — champs ajoutés par Evolution API v2.3.7+ / Baileys
+            // Contient le vrai numéro de téléphone au format international (ex: "237699112233@s.whatsapp.net")
+            const senderPn = key.remoteJidAlt || data.remoteJidAlt || key.senderPn || data.senderPn || data.verifiedBizName;
             if (senderPn && !senderPn.includes('@lid') && /^\d{8,15}$/.test(senderPn.replace(/\D/g, ''))) {
               rawPhone = senderPn.includes('@') ? senderPn : `${senderPn.replace(/\D/g, '')}@s.whatsapp.net`;
-              console.log(`[Webhook] LID résolu via senderPn: ${rawPhone}`);
+              console.log(`[Webhook] LID résolu via remoteJidAlt/senderPn: ${rawPhone}`);
             }
             // Source 2 : participant hint (disponible dans les groupes ou parfois en 1-à-1)
             else {
