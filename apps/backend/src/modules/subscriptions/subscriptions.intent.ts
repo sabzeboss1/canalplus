@@ -472,10 +472,18 @@ async function callMultiProviderAiForCanal(prompt: string): Promise<string | nul
   return null;
 }
 
+function isStrictQuickShortcut(text: string): boolean {
+  const clean = (text || '').trim();
+  const norm = normalizeText(clean);
+  if (!norm) return false;
+  return /^[123][️⃣.!?\s]*$/.test(clean) || /^(oui|ok|okay|daccord|d'accord|non|non merci)[.!?\s]*$/.test(norm);
+}
+
 /**
  * Analyse intelligente d'une réponse WhatsApp Canal+ :
- * - Règles rapides déterministes d'abord
- * - Sinon Prompt Service Canal+ + IA multi-modèles (Gemini / OpenAI / Anthropic)
+ * - Micro-raccourcis stricts (1 / 2 / 3 / Oui / Non) pour réponse instantanée
+ * - Priorité à l'IA (Gemini multi-modèles / OpenAI / Anthropic) avec Prompt Canal+ pour bien comprendre le besoin
+ * - Enrichissement déterministe des dates + filet de sécurité par règles si l'IA est indisponible
  */
 export async function analyzeCanalPaymentIntent(params: {
   inboundText: string;
@@ -488,12 +496,15 @@ export async function analyzeCanalPaymentIntent(params: {
   recentMessages?: Array<{ direction: string; content: string }>;
   settings?: CanalSettings;
 }): Promise<DetectedCanalIntent> {
-  const byRules = detectCanalIntentByRules(params.inboundText, {
-    datesConfirmed: params.datesConfirmed,
-    awaitingOnboarding: params.awaitingOnboarding,
-  });
-  if (byRules) return byRules;
+  if (isStrictQuickShortcut(params.inboundText)) {
+    const quick = detectCanalIntentByRules(params.inboundText, {
+      datesConfirmed: params.datesConfirmed,
+      awaitingOnboarding: params.awaitingOnboarding,
+    });
+    if (quick) return quick;
+  }
 
+  const hasAnyAiKey = Boolean(env.GEMINI_API_KEY || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY);
   const todayIso = new Date().toISOString().slice(0, 10);
   const bouquetsText = (params.settings?.bouquetCatalog || [])
     .map((b) => `- ${b.label}: ${b.monthlyPriceFcfa} FCFA/mois`)
@@ -520,40 +531,55 @@ export async function analyzeCanalPaymentIntent(params: {
     .filter(Boolean)
     .join('\n');
 
-  const rawAi = await callMultiProviderAiForCanal(prompt);
+  const rawAi = hasAnyAiKey ? await callMultiProviderAiForCanal(prompt) : null;
   if (rawAi) {
     try {
       const cleaned = rawAi.replace(/```json|```/g, '').trim();
       const parsed = AiCanalAnalysisSchema.safeParse(JSON.parse(cleaned));
       if (parsed.success) {
         const d = parsed.data;
-        const startDate = d.extractedStartDate ? new Date(`${d.extractedStartDate}T12:00:00.000Z`) : null;
-        let endDate = d.extractedEndDate ? new Date(`${d.extractedEndDate}T12:00:00.000Z`) : null;
+        const regexDates = extractDatesFromFrenchText(params.inboundText);
+        const startDate = d.extractedStartDate
+          ? new Date(`${d.extractedStartDate}T12:00:00.000Z`)
+          : regexDates.startDateIso
+          ? new Date(regexDates.startDateIso)
+          : null;
+        let endDate = d.extractedEndDate
+          ? new Date(`${d.extractedEndDate}T12:00:00.000Z`)
+          : regexDates.endDateIso
+          ? new Date(regexDates.endDateIso)
+          : null;
         if (startDate && !isNaN(startDate.getTime()) && (!endDate || isNaN(endDate.getTime()))) {
           endDate = addMonthsSafe(startDate, 1);
         }
         return {
           intent: d.intent,
-          paymentMethod: d.paymentMethod || null,
+          paymentMethod: d.paymentMethod || detectPaymentMethod(normalizeText(params.inboundText)) || null,
           requestedBouquet: d.requestedBouquet || null,
-          extractedBouquet: d.extractedBouquet || null,
+          extractedBouquet: d.extractedBouquet || detectBouquetMention(normalizeText(params.inboundText)) || null,
           extractedStartDateIso: startDate && !isNaN(startDate.getTime()) ? startDate.toISOString() : null,
           extractedEndDateIso: endDate && !isNaN(endDate.getTime()) ? endDate.toISOString() : null,
-          extractedDecoderNumber: d.extractedDecoderNumber || null,
+          extractedDecoderNumber: d.extractedDecoderNumber || detectDecoderMention(params.inboundText) || null,
           promisedPayDateIso:
             typeof d.promisedPayDaysFromNow === 'number'
               ? new Date(Date.now() + d.promisedPayDaysFromNow * 86_400_000).toISOString()
               : null,
           replyMessage: d.replyMessage || null,
           summary: d.summary,
-          confidence: 'medium',
+          confidence: 'high',
           source: 'ai',
         };
       }
     } catch {
-      // Fallback ci-dessous
+      // Fallback règles déterministes ci-dessous
     }
   }
+
+  const byRules = detectCanalIntentByRules(params.inboundText, {
+    datesConfirmed: params.datesConfirmed,
+    awaitingOnboarding: params.awaitingOnboarding,
+  });
+  if (byRules) return byRules;
 
   return {
     intent: 'PENDING_REPLY',

@@ -1435,7 +1435,9 @@ export class SubscriptionsService {
 
     if (detected.intent === 'DATE_PROVIDED' && nextEndDate) {
       const remDays = computeDaysRemaining(nextEndDate, now, settings.timezone);
-      if (remDays !== null && remDays <= 3) {
+      if (detected.source === 'ai' && detected.replyMessage) {
+        autoReply = detected.replyMessage;
+      } else if (remDays !== null && remDays <= 3) {
         autoReply = `Merci ${firstName} ✅ C'est enregistré pour votre décodeur *${nextDecoder}* (*${nextBouquet}*, fin le *${formatDateFr(nextEndDate, settings.timezone)}*).\n\nVotre échéance est proche (${remDays <= 0 ? 'expirée' : `dans ${remDays} jour(s)`}) : voulez-vous déjà préparer le réabonnement (*${formatFcfa(nextAmountFcfa)}*) ? Répondez *OUI* pour payer maintenant.`;
       } else {
         autoReply = `Parfait ${firstName} ✅ Votre suivi est bien mis à jour : décodeur *${nextDecoder}* (*${nextBouquet}*) jusqu'au *${formatDateFr(nextEndDate, settings.timezone)}*. Nous vous préviendrons à temps avant la coupure !`;
@@ -1459,7 +1461,8 @@ export class SubscriptionsService {
       if (settings.autoSendPaymentInstructions && settings.paymentInstructions) {
         autoReply =
           detected.intent === 'CHANGE_BOUQUET' && !detected.requestedBouquet
-            ? `Bien reçu ${firstName} 👍 Quelle nouvelle formule Canal+ souhaitez-vous (Access, Access+, Évasion, Évasion+, Tout Canal+) ? Un conseiller prépare votre réabonnement dès réception.`
+            ? detected.replyMessage ||
+              `Bien reçu ${firstName} 👍 Quelle nouvelle formule Canal+ souhaitez-vous (Access, Access+, Évasion, Évasion+, Tout Canal+) ? Un conseiller prépare votre réabonnement dès réception.`
             : renderCanalTemplate(settings.paymentInstructions, {
                 fullName: subscriber.fullName,
                 decoderNumber: nextDecoder,
@@ -1469,6 +1472,8 @@ export class SubscriptionsService {
                 daysRemaining: computeDaysRemaining(nextEndDate),
                 timezone: settings.timezone,
               });
+      } else if (detected.source === 'ai' && detected.replyMessage) {
+        autoReply = detected.replyMessage;
       }
     } else if (detected.intent === 'SAV_SIGNAL') {
       emitCanalIntentAlert({
@@ -1483,8 +1488,10 @@ export class SubscriptionsService {
         detected.replyMessage ||
         `Merci ${firstName}, votre message concernant le décodeur *${nextDecoder}* est transmis à un conseiller qui vérifie votre dossier immédiatement.`;
     } else if (detected.intent === 'POSTPONED') {
-      autoReply = `C'est bien noté ${firstName} 👍 Nous restons disponibles dès que vous serez prêt(e) pour réactiver le décodeur *${nextDecoder}*.`;
-    } else if (detected.intent === 'QUESTION' && detected.replyMessage) {
+      autoReply =
+        detected.replyMessage ||
+        `C'est bien noté ${firstName} 👍 Nous restons disponibles dès que vous serez prêt(e) pour réactiver le décodeur *${nextDecoder}*.`;
+    } else if (detected.replyMessage) {
       autoReply = detected.replyMessage;
     }
 
