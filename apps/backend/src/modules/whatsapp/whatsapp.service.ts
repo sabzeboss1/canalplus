@@ -311,6 +311,38 @@ export class WhatsAppService {
   }
 
   /**
+   * Vérifie si un numéro est enregistré sur WhatsApp via Evolution API (/chat/whatsappNumbers).
+   * Retourne 'exists' | 'not_found' | 'unknown' (si API indisponible ou @lid).
+   */
+  public async verifyWhatsAppNumber(phone: string): Promise<'exists' | 'not_found' | 'unknown'> {
+    if (!phone || phone.includes('@lid')) return 'unknown';
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 8) return 'not_found';
+
+    try {
+      const res = await axios.post(
+        `${env.EVOLUTION_API_URL}/chat/whatsappNumbers/${env.EVOLUTION_INSTANCE_NAME}`,
+        { numbers: [digits] },
+        {
+          headers: {
+            apikey: env.EVOLUTION_API_KEY,
+            'Content-Type': 'application/json',
+          },
+          timeout: 5000,
+        }
+      );
+      if (Array.isArray(res.data) && res.data.length > 0) {
+        const entry = res.data[0];
+        if (entry?.exists === true) return 'exists';
+        if (entry?.exists === false) return 'not_found';
+      }
+      return 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  /**
    * Traitement d'un message entrant reçu par Webhook
    */
   public async handleInboundMessage(params: {

@@ -258,6 +258,9 @@ model CanalSubscriber {
   notes                  String?
   optOut                 Boolean             @default(false)
   optOutAt               DateTime?
+  onboardingStatus       String              @default("NOT_SENT") // NOT_SENT | PENDING_CONFIRMATION | CONFIRMED | DECLINED
+  onboardingSentAt       DateTime?
+  whatsappVerified       Boolean?            // null = non vérifié | true = WhatsApp actif | false = inexistant
   lastInboundAt          DateTime?
   lastOutboundAt         DateTime?
   assignedAgentId        String?
@@ -270,44 +273,48 @@ model CanalSubscriber {
   messages               CanalMessage[]
 
   @@index([assignedAgentId])
+  @@index([onboardingStatus])
 }
 
 model CanalSubscription {
-  id                String          @id @default(cuid())
-  subscriberId      String
-  subscriber        CanalSubscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
-  decoderNumber     String          // Numéro de carte / décodeur Canal+
-  bouquet           String          // ACCESS | ACCESS+ | EVASION | EVASION+ | TOUT CANAL+ | ...
-  durationMonths    Int             @default(1)
-  amountFcfa        Int             @default(5000)
-  startDate         DateTime        // Jour d'abonnement
-  endDate           DateTime        // Date d'échéance / coupure
-  status            String          @default("ACTIVE") // ACTIVE | EXPIRING_SOON | EXPIRED | RENEWED | CANCELLED
-  renewalIntent     String          @default("NONE")   // NONE | PENDING_REPLY | WILL_PAY | CHANGE_BOUQUET | POSTPONED | REFUSED | PAID_CONFIRMED
-  intentDetectedAt  DateTime?
-  intentSummary     String?
-  requestedBouquet  String?
-  promisedPayDate   DateTime?
-  paymentManagerId  String?
-  paymentManager    User?           @relation("ManagedCanalSubscriptions", fields: [paymentManagerId], references: [id], onDelete: SetNull)
-  forwardedAt       DateTime?
-  paidAt            DateTime?
-  paidAmountFcfa    Int?
-  paymentMethod     String?
-  paymentReference  String?
-  lastReminderType  String?         // J_MINUS_4 | J_MINUS_3 | J_MINUS_1 | J_PLUS_1 | MANUAL
-  lastRemindedAt    DateTime?
-  reminderCount     Int             @default(0)
-  renewedFromId     String?
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  id                 String          @id @default(cuid())
+  subscriberId       String
+  subscriber         CanalSubscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  decoderNumber      String          // Numéro de carte / décodeur Canal+
+  bouquet            String          // ACCESS | ACCESS+ | EVASION | EVASION+ | TOUT CANAL+ | ...
+  durationMonths     Int             @default(1)
+  amountFcfa         Int             @default(5000)
+  startDate          DateTime?       // Jour d'abonnement (optionnel si inconnu à l'import)
+  endDate            DateTime?       // Date d'échéance / coupure (optionnel si inconnue à l'import)
+  datesConfirmed     Boolean         @default(true) // false si dates inconnues à récupérer par WhatsApp
+  status             String          @default("ACTIVE") // ACTIVE | EXPIRING_SOON | EXPIRED | DATES_UNKNOWN | RENEWED | CANCELLED
+  renewalIntent      String          @default("NONE")   // NONE | PENDING_REPLY | WILL_PAY | CHANGE_BOUQUET | POSTPONED | REFUSED | PAID_CONFIRMED
+  intentDetectedAt   DateTime?
+  intentSummary      String?
+  requestedBouquet   String?
+  promisedPayDate    DateTime?
+  paymentManagerId   String?
+  paymentManager     User?           @relation("ManagedCanalSubscriptions", fields: [paymentManagerId], references: [id], onDelete: SetNull)
+  forwardedAt        DateTime?
+  lastManagerAlertAt DateTime?
+  paidAt             DateTime?
+  paidAmountFcfa     Int?
+  paymentMethod      String?
+  paymentReference   String?
+  lastReminderType   String?         // ONBOARDING | J_MINUS_4 | J_MINUS_3 | J_MINUS_1 | J_PLUS_1 | MANUAL
+  lastRemindedAt     DateTime?
+  reminderCount      Int             @default(0)
+  renewedFromId      String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
-  reminders         CanalReminder[]
+  reminders          CanalReminder[]
 
   @@index([endDate, status])
   @@index([renewalIntent, paymentManagerId])
   @@index([subscriberId, createdAt])
   @@index([decoderNumber])
+  @@index([datesConfirmed, status])
 }
 
 model CanalReminder {

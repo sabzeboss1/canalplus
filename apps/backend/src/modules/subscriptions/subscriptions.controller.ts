@@ -11,8 +11,10 @@ const CreateSubscriptionBody = z.object({
   bouquet: z.string().min(1).max(80),
   durationMonths: z.coerce.number().int().min(1).max(24).optional(),
   amountFcfa: z.coerce.number().int().min(0).optional(),
-  startDate: z.string().min(4),
-  endDate: z.string().optional(),
+  startDate: z.string().nullable().optional(),
+  endDate: z.string().nullable().optional(),
+  datesUnknown: z.boolean().optional(),
+  sendOnboardingNow: z.boolean().optional(),
   preferredPaymentMethod: z.string().nullable().optional(),
   paymentManagerId: z.string().nullable().optional(),
   notes: z.string().max(1000).nullable().optional(),
@@ -94,6 +96,19 @@ export async function subscriptionsRoutes(fastify: FastifyInstance) {
       }
     );
 
+    protectedRoutes.post(
+      '/api/subscriptions/onboarding/launch',
+      { preHandler: [requireRole(['admin'])] },
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        const body: any = request.body || {};
+        const res = await subscriptionsService.queueBulkOnboarding({
+          onlyUnknownDates: Boolean(body.onlyUnknownDates),
+          actorId: request.user?.userId,
+        });
+        return reply.send(res);
+      }
+    );
+
     protectedRoutes.post('/api/subscriptions/import', async (request: FastifyRequest, reply: FastifyReply) => {
       const body: any = request.body || {};
       const base64 = String(body.fileBase64 || '').replace(/^data:[^;]+;base64,/, '');
@@ -117,6 +132,7 @@ export async function subscriptionsRoutes(fastify: FastifyInstance) {
       try {
         const created = await subscriptionsService.createSubscription({
           ...parsed.data,
+          actorId: request.user?.userId,
           paymentManagerId:
             parsed.data.paymentManagerId !== undefined
               ? parsed.data.paymentManagerId
@@ -157,6 +173,22 @@ export async function subscriptionsRoutes(fastify: FastifyInstance) {
       async (request, reply) => {
         await subscriptionsService.deleteSubscription(request.params.id);
         return reply.send({ deleted: true });
+      }
+    );
+
+    protectedRoutes.post(
+      '/api/subscriptions/:id/onboarding',
+      async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const body: any = request.body || {};
+        try {
+          const res = await subscriptionsService.sendOnboardingMessage(request.params.id, {
+            actorId: request.user?.userId,
+            force: body.force !== false,
+          });
+          return reply.send(res);
+        } catch (err: any) {
+          return reply.status(400).send({ error: err?.message || 'Envoi impossible' });
+        }
       }
     );
 

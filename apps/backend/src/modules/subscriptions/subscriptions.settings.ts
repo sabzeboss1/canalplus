@@ -9,21 +9,37 @@ export const BouquetOptionSchema = z.object({
 
 export const CanalSettingsSchema = z.object({
   autoRemindersEnabled: z.boolean().default(true),
+  autoSendOnboardingOnCreate: z.boolean().default(false),
+  verifyWhatsAppBeforeSend: z.boolean().default(true),
   reminderDaysBefore: z
     .array(z.coerce.number().int().min(0).max(30))
     .min(1)
     .max(5)
-    .default([4, 3, 1]),
+    .default([3, 1]),
   postExpiryDays: z.array(z.coerce.number().int().min(1).max(30)).max(3).default([1]),
   quietStartHour: z.coerce.number().int().min(0).max(23).default(20),
   quietEndHour: z.coerce.number().int().min(0).max(23).default(8),
   timezone: z.string().default('Africa/Douala'),
-  minGapSeconds: z.coerce.number().int().min(5).max(3600).default(30),
-  maxGapSeconds: z.coerce.number().int().min(10).max(7200).default(90),
-  maxPerDay: z.coerce.number().int().min(1).max(1000).default(100),
+  minGapSeconds: z.coerce.number().int().min(15).max(3600).default(45),
+  maxGapSeconds: z.coerce.number().int().min(20).max(7200).default(120),
+  maxPerDay: z.coerce.number().int().min(1).max(1000).default(80),
+  maxOnboardingPerDay: z.coerce.number().int().min(1).max(500).default(25),
+  managerAlertDelayHours: z.coerce.number().int().min(1).max(48).default(2),
   autoForwardToManager: z.boolean().default(true),
   defaultPaymentManagerId: z.string().nullable().optional().default(null),
   autoSendPaymentInstructions: z.boolean().default(true),
+  onboardingTemplateKnownDates: z
+    .string()
+    .max(1200)
+    .default(
+      "Bonjour {prenom} 👋 Bienvenue dans votre Espace Canal+.\nVotre décodeur *{decodeur}* (*{formule}*) est enregistré chez nous avec une échéance au *{date_fin}*.\n\nSouhaitez-vous recevoir un rappel WhatsApp gratuit 3 jours avant coupure pour renouveler facilement ?\nRépondez *OUI* pour activer le suivi ou *STOP* pour refuser."
+    ),
+  onboardingTemplateUnknownDates: z
+    .string()
+    .max(1200)
+    .default(
+      "Bonjour {prenom} 👋 C'est votre Espace Canal+.\nPour vous accompagner sur votre décodeur *{decodeur}* et vous prévenir à temps avant toute coupure, nous avons besoin de mettre à jour votre dossier.\n\nPouvez-vous nous indiquer :\n1️⃣ Votre *date d'abonnement ou de fin actuelle* (ex: 25/12/2026 ou « il reste 10 jours »)\n2️⃣ Votre *formule actuelle* (si différente de *{formule}*)\n\n_(Répondez STOP si vous ne souhaitez pas de suivi.)_"
+    ),
   paymentInstructions: z
     .string()
     .max(1200)
@@ -35,6 +51,12 @@ export const CanalSettingsSchema = z.object({
     .max(1200)
     .default(
       "🎉 Merci {prenom} ! Votre paiement a été validé.\nVotre abonnement Canal+ (*{formule}*, décodeur *{decodeur}*) est réactivé jusqu'au *{date_fin}*.\nBon visionnage ! 📺"
+    ),
+  aiSystemPrompt: z
+    .string()
+    .max(4000)
+    .default(
+      "Tu es l'assistant WhatsApp officiel de l'Espace Canal+. Ton rôle est chaleureux, concis et orienté service :\n1. Si les dates d'abonnement du client sont inconnues, récupère poliment sa date de souscription ou sa date d'expiration (ou le nombre de jours restants) et confirme sa formule.\n2. Réponds clairement aux questions sur les bouquets Canal+ et leurs tarifs mensuels.\n3. Détecte l'intention de renouvellement (prêt à payer, changement de formule, report, refus) afin de transmettre immédiatement les demandes de paiement au gestionnaire humain.\n4. Ne confirme jamais qu'un paiement est validé si l'agent humain ne l'a pas encore fait."
     ),
   includeStopFooter: z.boolean().default(true),
   stopFooter: z.string().max(200).default('_Répondez STOP pour ne plus recevoir de rappels._'),

@@ -10,7 +10,6 @@ import {
   Clock,
   AlertTriangle,
   CheckCircle2,
-  XCircle,
   Upload,
   Download,
   MessageCircle,
@@ -20,6 +19,9 @@ import {
   Save,
   Sparkles,
   Trash2,
+  CalendarX2,
+  Rocket,
+  Bot,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth-context';
@@ -49,9 +51,16 @@ const INTENT_META: Record<string, { label: string; cls: string }> = {
   CHANGE_BOUQUET: { label: 'Changement formule', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
   POSTPONED: { label: 'Reporté', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
   REFUSED: { label: 'Ne renouvelle pas', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
-  PENDING_REPLY: { label: 'Rappel envoyé', cls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
+  PENDING_REPLY: { label: 'En attente réponse', cls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
   PAID_CONFIRMED: { label: 'Payé & Réabonné', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
   NONE: { label: 'En attente', cls: 'bg-slate-800 text-slate-400 border-slate-700' },
+};
+
+const ONBOARDING_META: Record<string, { label: string; cls: string }> = {
+  CONFIRMED: { label: 'Suivi confirmé', cls: 'text-emerald-400' },
+  PENDING_CONFIRMATION: { label: 'Attente accord / date', cls: 'text-amber-300' },
+  DECLINED: { label: 'Refusé / STOP', cls: 'text-rose-400' },
+  NOT_SENT: { label: 'Non initialisé', cls: 'text-slate-500' },
 };
 
 export const Subscriptions: React.FC = () => {
@@ -59,7 +68,9 @@ export const Subscriptions: React.FC = () => {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [tab, setTab] = useState<'all' | 'expiring' | 'ready_to_pay' | 'expired' | 'renewed' | 'settings'>('all');
+  const [tab, setTab] = useState<
+    'all' | 'expiring' | 'ready_to_pay' | 'dates_unknown' | 'expired' | 'renewed' | 'settings'
+  >('all');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
@@ -132,11 +143,13 @@ export const Subscriptions: React.FC = () => {
     fullName: '',
     phone: '',
     decoderNumber: '',
-    bouquet: 'ACCESS',
+    bouquet: 'Access',
     durationMonths: 1,
     amountFcfa: 5000,
     startDate: todayIso,
     endDate: addMonthsIso(todayIso, 1),
+    datesUnknown: false,
+    sendOnboardingNow: true,
     paymentManagerId: '',
     notes: '',
   });
@@ -146,7 +159,7 @@ export const Subscriptions: React.FC = () => {
     paidAmountFcfa: 5000,
     paymentMethod: 'ORANGE_MONEY',
     paymentReference: '',
-    bouquet: 'ACCESS',
+    bouquet: 'Access',
     durationMonths: 1,
     sendConfirmationWhatsApp: true,
   });
@@ -161,7 +174,7 @@ export const Subscriptions: React.FC = () => {
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setActionMsg({ type, text });
-    setTimeout(() => setActionMsg(null), 5000);
+    setTimeout(() => setActionMsg(null), 6000);
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -169,6 +182,8 @@ export const Subscriptions: React.FC = () => {
     try {
       await api.post('/api/subscriptions', {
         ...newForm,
+        startDate: newForm.datesUnknown ? null : newForm.startDate,
+        endDate: newForm.datesUnknown ? null : newForm.endDate,
         paymentManagerId: newForm.paymentManagerId || null,
       });
       setCreateOpen(false);
@@ -181,14 +196,51 @@ export const Subscriptions: React.FC = () => {
         amountFcfa: bouquets[0]?.monthlyPriceFcfa || 5000,
         startDate: todayIso,
         endDate: addMonthsIso(todayIso, 1),
+        datesUnknown: false,
+        sendOnboardingNow: true,
         paymentManagerId: '',
         notes: '',
       });
       queryClient.invalidateQueries({ queryKey: ['canal-subscriptions'] });
       queryClient.invalidateQueries({ queryKey: ['canal-stats'] });
-      notify('ok', 'Abonné Canal+ enregistré avec succès.');
+      notify(
+        'ok',
+        newForm.sendOnboardingNow
+          ? 'Abonné enregistré et message de démarrage WhatsApp déclenché.'
+          : 'Abonné Canal+ enregistré avec succès.'
+      );
     } catch (err: any) {
       notify('err', err?.response?.data?.error || 'Impossible de créer l’abonnement');
+    }
+  };
+
+  const handleSendOnboarding = async (id: string) => {
+    try {
+      const res = await api.post(`/api/subscriptions/${id}/onboarding`, { force: true });
+      if (res.data?.sent) {
+        notify('ok', 'Message de démarrage / récupération de date envoyé sur WhatsApp.');
+      } else {
+        notify('err', res.data?.error || res.data?.reason || 'Envoi impossible');
+      }
+      queryClient.invalidateQueries({ queryKey: ['canal-subscriptions'] });
+      queryClient.invalidateQueries({ queryKey: ['canal-stats'] });
+    } catch (err: any) {
+      notify('err', err?.response?.data?.error || 'Erreur envoi message de démarrage');
+    }
+  };
+
+  const handleLaunchBulkOnboarding = async () => {
+    try {
+      const res = await api.post('/api/subscriptions/onboarding/launch', {});
+      notify(
+        'ok',
+        `Campagne d'initialisation planifiée : ${res.data?.queued || 0} client(s) mis en file anti-ban (max ${
+          res.data?.maxOnboardingPerDay || 25
+        }/jour).`
+      );
+      queryClient.invalidateQueries({ queryKey: ['canal-subscriptions'] });
+    } catch (err: any) {
+      notify('err', err?.response?.data?.error || 'Erreur lancement initialisation');
     }
   };
 
@@ -248,7 +300,12 @@ export const Subscriptions: React.FC = () => {
     reader.onload = async () => {
       try {
         const res = await api.post('/api/subscriptions/import', { fileBase64: reader.result });
-        notify('ok', `Import terminé : ${res.data?.created || 0} abonnement(s) importé(s).`);
+        notify(
+          'ok',
+          `Import terminé : ${res.data?.created || 0} abonnement(s) importé(s) (dont ${
+            res.data?.unknownDatesCount || 0
+          } sans dates). Cliquez sur « Initialiser nouveaux » pour lancer l'accueil WhatsApp.`
+        );
         queryClient.invalidateQueries({ queryKey: ['canal-subscriptions'] });
         queryClient.invalidateQueries({ queryKey: ['canal-stats'] });
       } catch (err: any) {
@@ -280,9 +337,9 @@ export const Subscriptions: React.FC = () => {
       const res = await api.post('/api/subscriptions/reminders/run-now', { ignoreQuietHours: true });
       notify(
         'ok',
-        `Cycle terminé : ${res.data?.sent || 0} rappel(s) envoyé(s), ${res.data?.skipped || 0} ignoré(s). ${
-          res.data?.reason || ''
-        }`
+        `Cycle terminé : ${res.data?.queued || 0} planifié(s), ${res.data?.sent || 0} envoyé(s), ${
+          res.data?.skipped || 0
+        } ignoré(s). ${res.data?.reason || ''}`
       );
       queryClient.invalidateQueries({ queryKey: ['canal-subscriptions'] });
     } catch (err: any) {
@@ -338,10 +395,10 @@ export const Subscriptions: React.FC = () => {
           </div>
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
-              Gestion Abonnés Canal+ & Réabonnements
+              Espace Canal+ — Abonnés & Réabonnements
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
-              Rappels automatiques J-4 / J-3 par WhatsApp, détection d’intention de paiement et transmission au gestionnaire.
+              Accueil WhatsApp, récupération auto des dates manquantes, rappels anti-ban et transfert au gestionnaire de paiement.
             </p>
           </div>
         </div>
@@ -361,7 +418,7 @@ export const Subscriptions: React.FC = () => {
           <button
             onClick={() => fileInputRef.current?.click()}
             className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
-            title="Colonnes : Nom, Telephone, Decodeur, Formule, Montant, Date_Debut, Date_Fin"
+            title="Colonnes : Nom, Telephone, Decodeur, Formule, Montant, Date_Debut (opt.), Date_Fin (opt.)"
           >
             <Upload className="w-4 h-4 text-sky-400" />
             <span>Importer Excel</span>
@@ -374,13 +431,23 @@ export const Subscriptions: React.FC = () => {
             <span>Exporter</span>
           </button>
           {isAdmin && (
-            <button
-              onClick={handleRunRemindersNow}
-              className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-semibold text-amber-300 flex items-center gap-1.5"
-            >
-              <RefreshCw className="w-4 h-4" />
-              <span>Lancer rappels</span>
-            </button>
+            <>
+              <button
+                onClick={handleLaunchBulkOnboarding}
+                className="px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-semibold text-sky-300 flex items-center gap-1.5"
+                title="Envoie de manière étalée le message de démarrage aux nouveaux abonnés"
+              >
+                <Rocket className="w-4 h-4" />
+                <span>Initialiser nouveaux ({stats?.onboardingNotSentCount ?? 0})</span>
+              </button>
+              <button
+                onClick={handleRunRemindersNow}
+                className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-semibold text-amber-300 flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Lancer file rappels</span>
+              </button>
+            </>
           )}
           <button
             onClick={() => setCreateOpen(true)}
@@ -408,23 +475,32 @@ export const Subscriptions: React.FC = () => {
       )}
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
         <div className="bg-[#111b21] border border-slate-800 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Expirent sous 4 jours</span>
             <Clock className="w-4 h-4 text-amber-400" />
           </div>
           <p className="text-2xl font-black text-amber-300 mt-1">{stats?.expiringSoonCount ?? 0}</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Actifs totaux : {stats?.activeCount ?? 0}</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Actifs confirmés : {stats?.activeCount ?? 0}</p>
         </div>
 
         <div className="bg-[#111b21] border border-emerald-500/30 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-emerald-300 font-semibold">
-            <span>Prêts à payer (À encaisser)</span>
+            <span>Prêts à payer</span>
             <Sparkles className="w-4 h-4 text-emerald-400" />
           </div>
           <p className="text-2xl font-black text-emerald-400 mt-1">{stats?.readyToPayCount ?? 0}</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Intention détectée sur WhatsApp</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">À encaisser & réabonner</p>
+        </div>
+
+        <div className="bg-[#111b21] border border-sky-500/30 rounded-2xl p-4">
+          <div className="flex items-center justify-between text-xs text-sky-300 font-semibold">
+            <span>Dates à récupérer</span>
+            <CalendarX2 className="w-4 h-4 text-sky-400" />
+          </div>
+          <p className="text-2xl font-black text-sky-300 mt-1">{stats?.datesUnknownCount ?? 0}</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">En attente info client</p>
         </div>
 
         <div className="bg-[#111b21] border border-slate-800 rounded-2xl p-4">
@@ -433,15 +509,15 @@ export const Subscriptions: React.FC = () => {
             <AlertTriangle className="w-4 h-4 text-rose-400" />
           </div>
           <p className="text-2xl font-black text-rose-400 mt-1">{stats?.expiredCount ?? 0}</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Coupés en attente de réactivation</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Coupés à réactiver</p>
         </div>
 
-        <div className="bg-[#111b21] border border-slate-800 rounded-2xl p-4">
+        <div className="bg-[#111b21] border border-slate-800 rounded-2xl p-4 col-span-2 lg:col-span-1">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Renouvelés ce mois</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           </div>
-          <p className="text-xl font-black text-white mt-1">{formatFcfa(stats?.revenueThisMonthFcfa)}</p>
+          <p className="text-lg font-black text-white mt-1">{formatFcfa(stats?.revenueThisMonthFcfa)}</p>
           <p className="text-[11px] text-emerald-400 mt-0.5">
             {stats?.renewedThisMonthCount ?? 0} réabo(s) • Taux {stats?.renewalRatePercent ?? 0}%
           </p>
@@ -455,9 +531,10 @@ export const Subscriptions: React.FC = () => {
             { id: 'all', label: 'Tous' },
             { id: 'expiring', label: 'Expirent ≤ 4j' },
             { id: 'ready_to_pay', label: '💰 Prêts à payer' },
+            { id: 'dates_unknown', label: '📅 Dates manquantes' },
             { id: 'expired', label: 'Expirés' },
             { id: 'renewed', label: 'Renouvelés' },
-            ...(isAdmin ? [{ id: 'settings', label: 'Paramètres Canal+' }] : []),
+            ...(isAdmin ? [{ id: 'settings', label: 'Paramètres & Prompt IA' }] : []),
           ].map((t) => (
             <button
               key={t.id}
@@ -502,7 +579,7 @@ export const Subscriptions: React.FC = () => {
             <div className="flex items-center gap-2">
               <Settings2 className="w-5 h-5 text-emerald-400" />
               <h2 className="font-bold text-white text-sm sm:text-base">
-                Paramètres des Rappels Canal+ & Paiement
+                Paramètres Canal+, Anti-Ban & Prompt IA
               </h2>
             </div>
             <button
@@ -514,7 +591,7 @@ export const Subscriptions: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <label className="flex items-center gap-2.5 bg-slate-900/70 p-3 rounded-xl border border-slate-800 cursor-pointer">
               <input
                 type="checkbox"
@@ -522,7 +599,31 @@ export const Subscriptions: React.FC = () => {
                 onChange={(e) => setSettingsForm({ ...settingsForm, autoRemindersEnabled: e.target.checked })}
                 className="accent-emerald-500"
               />
-              <span className="font-semibold text-slate-200">Activer les rappels WhatsApp automatiques</span>
+              <span className="font-semibold text-slate-200">Rappels automatiques actifs</span>
+            </label>
+
+            <label className="flex items-center gap-2.5 bg-slate-900/70 p-3 rounded-xl border border-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(settingsForm.verifyWhatsAppBeforeSend)}
+                onChange={(e) =>
+                  setSettingsForm({ ...settingsForm, verifyWhatsAppBeforeSend: e.target.checked })
+                }
+                className="accent-emerald-500"
+              />
+              <span className="font-semibold text-slate-200">Vérifier existence WhatsApp (Anti-Ban)</span>
+            </label>
+
+            <label className="flex items-center gap-2.5 bg-slate-900/70 p-3 rounded-xl border border-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(settingsForm.autoSendOnboardingOnCreate)}
+                onChange={(e) =>
+                  setSettingsForm({ ...settingsForm, autoSendOnboardingOnCreate: e.target.checked })
+                }
+                className="accent-emerald-500"
+              />
+              <span className="font-semibold text-slate-200">Envoyer message démarrage auto à l’ajout</span>
             </label>
 
             <label className="flex items-center gap-2.5 bg-slate-900/70 p-3 rounded-xl border border-slate-800 cursor-pointer">
@@ -548,9 +649,9 @@ export const Subscriptions: React.FC = () => {
             </label>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4 text-xs">
             <div>
-              <label className="block text-slate-400 mb-1 font-semibold">Jours avant fin (séparés par virgule)</label>
+              <label className="block text-slate-400 mb-1 font-semibold">Jours avant fin</label>
               <input
                 value={(settingsForm.reminderDaysBefore || []).join(',')}
                 onChange={(e) =>
@@ -566,7 +667,7 @@ export const Subscriptions: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1 font-semibold">Heures autorisées (début → fin)</label>
+              <label className="block text-slate-400 mb-1 font-semibold">Heures envoi (début → fin)</label>
               <div className="flex gap-2">
                 <input
                   type="number"
@@ -583,7 +684,7 @@ export const Subscriptions: React.FC = () => {
               </div>
             </div>
             <div>
-              <label className="block text-slate-400 mb-1 font-semibold">Plafond / jour (anti-ban)</label>
+              <label className="block text-slate-400 mb-1 font-semibold">Plafond rappels / jour</label>
               <input
                 type="number"
                 value={settingsForm.maxPerDay}
@@ -592,7 +693,16 @@ export const Subscriptions: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1 font-semibold">Gestionnaire paiement par défaut</label>
+              <label className="block text-slate-400 mb-1 font-semibold">Plafond démarrage / jour</label>
+              <input
+                type="number"
+                value={settingsForm.maxOnboardingPerDay ?? 25}
+                onChange={(e) => setSettingsForm({ ...settingsForm, maxOnboardingPerDay: Number(e.target.value) })}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1 font-semibold">Gestionnaire par défaut</label>
               <select
                 value={settingsForm.defaultPaymentManagerId || ''}
                 onChange={(e) =>
@@ -613,7 +723,49 @@ export const Subscriptions: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div>
               <label className="block text-slate-400 mb-1 font-semibold">
-                Message envoyé quand le client confirme vouloir payer (OM / MoMo)
+                Message de démarrage (Dates connues — Opt-in)
+              </label>
+              <textarea
+                rows={4}
+                value={settingsForm.onboardingTemplateKnownDates || ''}
+                onChange={(e) =>
+                  setSettingsForm({ ...settingsForm, onboardingTemplateKnownDates: e.target.value })
+                }
+                className="w-full p-3 bg-slate-900 border border-slate-700 rounded-xl text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1 font-semibold">
+                Message de démarrage (Dates inconnues — Récupération date + formule)
+              </label>
+              <textarea
+                rows={4}
+                value={settingsForm.onboardingTemplateUnknownDates || ''}
+                onChange={(e) =>
+                  setSettingsForm({ ...settingsForm, onboardingTemplateUnknownDates: e.target.value })
+                }
+                className="w-full p-3 bg-slate-900 border border-slate-700 rounded-xl text-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-1.5 text-slate-300 mb-1 font-semibold text-xs">
+              <Bot className="w-4 h-4 text-emerald-400" />
+              <span>Prompt Système IA Canal+ (réponses aux questions, extraction dates & intention)</span>
+            </label>
+            <textarea
+              rows={4}
+              value={settingsForm.aiSystemPrompt || ''}
+              onChange={(e) => setSettingsForm({ ...settingsForm, aiSystemPrompt: e.target.value })}
+              className="w-full p-3 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div>
+              <label className="block text-slate-400 mb-1 font-semibold">
+                Message instructions paiement (OM / MoMo)
               </label>
               <textarea
                 rows={4}
@@ -624,7 +776,7 @@ export const Subscriptions: React.FC = () => {
             </div>
             <div>
               <label className="block text-slate-400 mb-1 font-semibold">
-                Message de confirmation après réabonnement validé
+                Message confirmation après réabonnement validé
               </label>
               <textarea
                 rows={4}
@@ -641,7 +793,7 @@ export const Subscriptions: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-900/80 text-slate-400 uppercase text-[11px] border-b border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Client & WhatsApp</th>
+                  <th className="px-4 py-3">Client & Accueil</th>
                   <th className="px-4 py-3">Décodeur / Formule</th>
                   <th className="px-4 py-3">Début → Fin</th>
                   <th className="px-4 py-3">Échéance</th>
@@ -666,10 +818,13 @@ export const Subscriptions: React.FC = () => {
                 ) : (
                   items.map((sub) => {
                     const intentInfo = INTENT_META[sub.renewalIntent] || INTENT_META.NONE;
-                    const days = sub.daysRemaining as number;
+                    const onbInfo = ONBOARDING_META[sub.subscriber?.onboardingStatus || 'NOT_SENT'] || ONBOARDING_META.NOT_SENT;
+                    const days = sub.daysRemaining as number | null;
                     const dueBadge =
                       sub.status === 'RENEWED'
                         ? { text: 'Renouvelé', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' }
+                        : !sub.datesConfirmed || days === null
+                        ? { text: 'Dates à récupérer', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' }
                         : days < 0
                         ? { text: `Expiré (${Math.abs(days)}j)`, cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' }
                         : days === 0
@@ -683,6 +838,12 @@ export const Subscriptions: React.FC = () => {
                         <td className="px-4 py-3">
                           <div className="font-bold text-white">{sub.subscriber?.fullName}</div>
                           <div className="text-[11px] text-slate-400">{sub.subscriber?.phone}</div>
+                          <div className={`text-[10px] font-semibold mt-0.5 ${onbInfo.cls}`}>
+                            • {onbInfo.label}
+                            {sub.subscriber?.whatsappVerified === false && (
+                              <span className="text-rose-400 ml-1">(WhatsApp invalide)</span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-mono font-semibold text-emerald-300">{sub.decoderNumber}</div>
@@ -691,8 +852,14 @@ export const Subscriptions: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-4 py-3 text-slate-300">
-                          <div>{formatDate(sub.startDate)}</div>
-                          <div className="font-semibold text-white">→ {formatDate(sub.endDate)}</div>
+                          {sub.datesConfirmed ? (
+                            <>
+                              <div>{formatDate(sub.startDate)}</div>
+                              <div className="font-semibold text-white">→ {formatDate(sub.endDate)}</div>
+                            </>
+                          ) : (
+                            <span className="text-sky-300 italic">Inconnue (à demander)</span>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <span className={`inline-flex px-2.5 py-1 rounded-full text-[11px] font-bold border ${dueBadge.cls}`}>
@@ -728,6 +895,13 @@ export const Subscriptions: React.FC = () => {
                             {sub.status !== 'RENEWED' && (
                               <>
                                 <button
+                                  onClick={() => handleSendOnboarding(sub.id)}
+                                  title="Envoyer message de démarrage (accord / date)"
+                                  className="p-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300"
+                                >
+                                  <Rocket className="w-3.5 h-3.5" />
+                                </button>
+                                <button
                                   onClick={() => handleSendReminder(sub.id)}
                                   title="Envoyer rappel WhatsApp maintenant"
                                   className="p-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
@@ -737,7 +911,7 @@ export const Subscriptions: React.FC = () => {
                                 <button
                                   onClick={() => handleForward(sub.id)}
                                   title="Transmettre au gestionnaire de paiement"
-                                  className="p-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300"
+                                  className="p-2 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-300"
                                 >
                                   <UserCheck className="w-3.5 h-3.5" />
                                 </button>
@@ -862,32 +1036,50 @@ export const Subscriptions: React.FC = () => {
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-slate-400 mb-1 font-semibold">Jour d'abonnement (Début) *</label>
-                <input
-                  type="date"
-                  required
-                  value={newForm.startDate}
-                  onChange={(e) =>
-                    setNewForm({
-                      ...newForm,
-                      startDate: e.target.value,
-                      endDate: addMonthsIso(e.target.value, newForm.durationMonths),
-                    })
-                  }
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white"
-                />
+            </div>
+
+            <label className="flex items-center gap-2.5 bg-sky-500/10 border border-sky-500/30 p-3 rounded-xl cursor-pointer text-sky-200 font-semibold">
+              <input
+                type="checkbox"
+                checked={newForm.datesUnknown}
+                onChange={(e) => setNewForm({ ...newForm, datesUnknown: e.target.checked })}
+                className="accent-sky-400"
+              />
+              <span>Dates d'abonnement inconnues (demander au client sur WhatsApp)</span>
+            </label>
+
+            {!newForm.datesUnknown && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1 font-semibold">Jour d'abonnement (Début) *</label>
+                  <input
+                    type="date"
+                    required={!newForm.datesUnknown}
+                    value={newForm.startDate}
+                    onChange={(e) =>
+                      setNewForm({
+                        ...newForm,
+                        startDate: e.target.value,
+                        endDate: addMonthsIso(e.target.value, newForm.durationMonths),
+                      })
+                    }
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1 font-semibold">Date de fin (Échéance) *</label>
+                  <input
+                    type="date"
+                    required={!newForm.datesUnknown}
+                    value={newForm.endDate}
+                    onChange={(e) => setNewForm({ ...newForm, endDate: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-slate-400 mb-1 font-semibold">Date de fin (Échéance) *</label>
-                <input
-                  type="date"
-                  required
-                  value={newForm.endDate}
-                  onChange={(e) => setNewForm({ ...newForm, endDate: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white"
-                />
-              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-400 mb-1 font-semibold">Durée (mois) & Montant FCFA</label>
                 <div className="flex gap-2">
@@ -933,6 +1125,16 @@ export const Subscriptions: React.FC = () => {
                 </select>
               </div>
             </div>
+
+            <label className="flex items-center gap-2.5 bg-emerald-500/10 border border-emerald-500/30 p-3 rounded-xl cursor-pointer text-emerald-200 font-semibold">
+              <input
+                type="checkbox"
+                checked={newForm.sendOnboardingNow}
+                onChange={(e) => setNewForm({ ...newForm, sendOnboardingNow: e.target.checked })}
+                className="accent-emerald-500"
+              />
+              <span>Envoyer le message de démarrage WhatsApp immédiatement</span>
+            </label>
 
             <div className="flex justify-end gap-2 pt-2">
               <button

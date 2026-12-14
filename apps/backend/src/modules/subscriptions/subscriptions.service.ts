@@ -6,7 +6,6 @@ import { whatsAppService } from '../whatsapp/whatsapp.service.js';
 import { analyzeCanalPaymentIntent } from './subscriptions.intent.js';
 import { CanalSettings, getCanalSettings } from './subscriptions.settings.js';
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const randInt = (min: number, max: number) => Math.floor(min + Math.random() * (max - min + 1));
 
 export function normalizeCanalPhone(raw: string): string {
@@ -47,13 +46,19 @@ export function startOfDayInTimezone(date: Date, timezone: string): Date {
   }
 }
 
-export function computeDaysRemaining(endDate: Date, now = new Date(), timezone = 'Africa/Douala'): number {
+export function computeDaysRemaining(
+  endDate?: Date | null,
+  now = new Date(),
+  timezone = 'Africa/Douala'
+): number | null {
+  if (!endDate) return null;
   const today = startOfDayInTimezone(now, timezone);
   const target = startOfDayInTimezone(endDate, timezone);
   return Math.round((target.getTime() - today.getTime()) / 86_400_000);
 }
 
-export function formatDateFr(date: Date, timezone = 'Africa/Douala'): string {
+export function formatDateFr(date?: Date | null, timezone = 'Africa/Douala'): string {
+  if (!date) return 'à préciser';
   try {
     return new Intl.DateTimeFormat('fr-FR', {
       timeZone: timezone,
@@ -76,21 +81,24 @@ export function renderCanalTemplate(
     fullName?: string | null;
     decoderNumber: string;
     bouquet: string;
-    endDate: Date;
+    endDate?: Date | null;
     amountFcfa: number;
-    daysRemaining: number;
+    daysRemaining?: number | null;
     timezone?: string;
   }
 ): string {
   const firstName = (vars.fullName || '').trim().split(/\s+/)[0] || '';
+  const daysRemaining = vars.daysRemaining;
   const daysLabel =
-    vars.daysRemaining > 1
-      ? `${vars.daysRemaining} jours`
-      : vars.daysRemaining === 1
+    daysRemaining === null || daysRemaining === undefined
+      ? 'à confirmer'
+      : daysRemaining > 1
+      ? `${daysRemaining} jours`
+      : daysRemaining === 1
       ? '1 jour'
-      : vars.daysRemaining === 0
+      : daysRemaining === 0
       ? "aujourd'hui"
-      : `${Math.abs(vars.daysRemaining)} jour(s) de retard`;
+      : `${Math.abs(daysRemaining)} jour(s) de retard`;
 
   return template
     .replace(/\{prenom\}/gi, firstName)
@@ -106,9 +114,10 @@ export function renderCanalTemplate(
 }
 
 export function resolveReminderTypeForDays(
-  daysRemaining: number,
+  daysRemaining: number | null,
   settings: Pick<CanalSettings, 'reminderDaysBefore' | 'postExpiryDays'>
 ): string | null {
+  if (daysRemaining === null) return null;
   if (daysRemaining >= 0 && settings.reminderDaysBefore.includes(daysRemaining)) {
     return `J_MINUS_${daysRemaining}`;
   }
@@ -121,9 +130,14 @@ export function resolveReminderTypeForDays(
   return null;
 }
 
-export function computeLiveStatus(sub: { status: string; endDate: Date }, now = new Date()): string {
+export function computeLiveStatus(
+  sub: { status: string; endDate?: Date | null; datesConfirmed?: boolean },
+  now = new Date()
+): string {
   if (sub.status === 'RENEWED' || sub.status === 'CANCELLED') return sub.status;
+  if (!sub.endDate || sub.datesConfirmed === false) return 'DATES_UNKNOWN';
   const days = computeDaysRemaining(new Date(sub.endDate), now);
+  if (days === null) return 'DATES_UNKNOWN';
   if (days < 0) return 'EXPIRED';
   if (days <= 4) return 'EXPIRING_SOON';
   return 'ACTIVE';
@@ -133,9 +147,9 @@ export class SubscriptionsService {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
 
-  public start(intervalMs = 5 * 60_000) {
+  public start(intervalMs = 60_000) {
     if (this.timer) return;
-    console.log('✓ [Canal+] Planificateur de rappels abonnements démarré (tick 5 min)');
+    console.log('✓ [Canal+] Planificateur anti-ban abonnements démarré (tick 60s)');
     this.timer = setInterval(() => {
       this.tick().catch((e) => console.error('[Canal+] Erreur tick rappels:', e?.message || e));
     }, intervalMs);
@@ -172,6 +186,7 @@ export class SubscriptionsService {
 
   /**
    * Crée ou met à jour un abonné par téléphone et enregistre un nouvel abonnement Canal+.
+   * Supporte les dates inconnues (`datesUnknown: true` ou sans `startDate`/`endDate`).
    */
   public async createSubscription(input: {
     fullName: string;
@@ -180,11 +195,14 @@ export class SubscriptionsService {
     bouquet: string;
     durationMonths?: number;
     amountFcfa?: number;
-    startDate: string | Date;
-    endDate?: string | Date;
+    startDate?: string | Date | null;
+    endDate?: string | Date | null;
+    datesUnknown?: boolean;
+    sendOnboardingNow?: boolean;
     preferredPaymentMethod?: string | null;
     paymentManagerId?: string | null;
     notes?: string | null;
+    actorId?: string;
   }) {
     const phone = normalizeCanalPhone(input.phone);
     if (!phone) {
@@ -196,20 +214,32 @@ export class SubscriptionsService {
       throw new Error('Numéro de décodeur / carte Canal+ requis');
     }
 
-    const startDate = new Date(input.startDate);
-    if (isNaN(startDate.getTime())) {
-      throw new Error("Date d'abonnement (début) invalide");
-    }
-
     const durationMonths = Math.max(1, Math.min(24, Number(input.durationMonths || 1)));
-    const endDate = input.endDate ? new Date(input.endDate) : addMonthsToDate(startDate, durationMonths);
-    if (isNaN(endDate.getTime())) {
-      throw new Error("Date de fin d'abonnement invalide");
+    const hasDates = !input.datesUnknown && Boolean(input.startDate || input.endDate);
+
+    let startDate: Date | null = null;
+    let endDate: Date | null = null;
+    if (hasDates) {
+      if (input.startDate) {
+        startDate = new Date(input.startDate);
+        if (isNaN(startDate.getTime())) throw new Error("Date d'abonnement (début) invalide");
+      }
+      if (input.endDate) {
+        endDate = new Date(input.endDate);
+        if (isNaN(endDate.getTime())) throw new Error("Date de fin d'abonnement invalide");
+      } else if (startDate) {
+        endDate = addMonthsToDate(startDate, durationMonths);
+      }
+      if (!startDate && endDate) {
+        startDate = addMonthsToDate(endDate, -durationMonths);
+      }
     }
 
     const settings = await getCanalSettings();
     const matchedBouquet = settings.bouquetCatalog.find(
-      (b) => b.code.toLowerCase() === input.bouquet.trim().toLowerCase() || b.label.toLowerCase() === input.bouquet.trim().toLowerCase()
+      (b) =>
+        b.code.toLowerCase() === input.bouquet.trim().toLowerCase() ||
+        b.label.toLowerCase() === input.bouquet.trim().toLowerCase()
     );
     const amountFcfa =
       typeof input.amountFcfa === 'number' && !isNaN(input.amountFcfa) && input.amountFcfa >= 0
@@ -234,7 +264,8 @@ export class SubscriptionsService {
       },
     });
 
-    const liveStatus = computeLiveStatus({ status: 'ACTIVE', endDate });
+    const datesConfirmed = Boolean(startDate && endDate);
+    const liveStatus = computeLiveStatus({ status: 'ACTIVE', endDate, datesConfirmed });
 
     const subscription = await prisma.canalSubscription.create({
       data: {
@@ -245,6 +276,7 @@ export class SubscriptionsService {
         amountFcfa,
         startDate,
         endDate,
+        datesConfirmed,
         status: liveStatus,
         paymentManagerId: input.paymentManagerId || subscriber.assignedAgentId || null,
       },
@@ -254,12 +286,17 @@ export class SubscriptionsService {
       },
     });
 
-    emitCanalUpdated(subscription);
+    emitCanalUpdated(this.enrichSubscription(subscription));
+
+    if (input.sendOnboardingNow ?? settings.autoSendOnboardingOnCreate) {
+      await this.sendOnboardingMessage(subscription.id, { actorId: input.actorId }).catch(() => undefined);
+    }
+
     return this.enrichSubscription(subscription);
   }
 
   public enrichSubscription(sub: any) {
-    const daysRemaining = computeDaysRemaining(new Date(sub.endDate));
+    const daysRemaining = computeDaysRemaining(sub.endDate ? new Date(sub.endDate) : null);
     const computedStatus = computeLiveStatus(sub);
     return {
       ...sub,
@@ -269,7 +306,7 @@ export class SubscriptionsService {
   }
 
   public async listSubscriptions(params: {
-    filter?: string; // all | expiring | ready_to_pay | expired | renewed
+    filter?: string; // all | expiring | ready_to_pay | expired | renewed | dates_unknown
     search?: string;
     paymentManagerId?: string;
     page?: number;
@@ -284,7 +321,7 @@ export class SubscriptionsService {
     const where: any = {};
 
     if (params.paymentManagerId) {
-      where.OR = [{ paymentManagerId: params.paymentManagerId }, { subscriber: { assignedAgentId: params.paymentManagerId } }];
+      where.OR = [{ paymentManagerId: params.paymentManagerId }, { subscriber: { assignedAgentId: paymentManagerIdScope(params.paymentManagerId) } }];
     }
 
     if (params.search) {
@@ -303,14 +340,19 @@ export class SubscriptionsService {
     }
 
     if (params.filter === 'expiring') {
-      where.status = { notIn: ['RENEWED', 'CANCELLED'] };
+      where.status = { notIn: ['RENEWED', 'CANCELLED', 'DATES_UNKNOWN'] };
+      where.datesConfirmed = true;
       where.endDate = { gte: todayStart, lte: inFourDays };
     } else if (params.filter === 'ready_to_pay') {
       where.status = { notIn: ['RENEWED', 'CANCELLED'] };
       where.renewalIntent = { in: ['WILL_PAY', 'CHANGE_BOUQUET'] };
     } else if (params.filter === 'expired') {
-      where.status = { notIn: ['RENEWED', 'CANCELLED'] };
+      where.status = { notIn: ['RENEWED', 'CANCELLED', 'DATES_UNKNOWN'] };
+      where.datesConfirmed = true;
       where.endDate = { lt: todayStart };
+    } else if (params.filter === 'dates_unknown') {
+      where.status = { notIn: ['RENEWED', 'CANCELLED'] };
+      where.OR = [{ datesConfirmed: false }, { endDate: null }];
     } else if (params.filter === 'renewed') {
       where.status = 'RENEWED';
     }
@@ -327,7 +369,7 @@ export class SubscriptionsService {
         orderBy:
           params.filter === 'renewed'
             ? [{ paidAt: 'desc' }, { updatedAt: 'desc' }]
-            : [{ endDate: 'asc' }, { createdAt: 'desc' }],
+            : [{ datesConfirmed: 'asc' }, { endDate: 'asc' }, { createdAt: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -368,8 +410,9 @@ export class SubscriptionsService {
       bouquet: string;
       amountFcfa: number;
       durationMonths: number;
-      startDate: string;
-      endDate: string;
+      startDate: string | null;
+      endDate: string | null;
+      datesUnknown: boolean;
       status: string;
       renewalIntent: string;
       paymentManagerId: string | null;
@@ -394,12 +437,28 @@ export class SubscriptionsService {
       });
     }
 
-    const nextEndDate = data.endDate ? new Date(data.endDate) : existing.endDate;
+    const nextStart =
+      data.datesUnknown === true
+        ? null
+        : data.startDate !== undefined
+        ? data.startDate
+          ? new Date(data.startDate)
+          : null
+        : existing.startDate;
+    const nextEnd =
+      data.datesUnknown === true
+        ? null
+        : data.endDate !== undefined
+        ? data.endDate
+          ? new Date(data.endDate)
+          : null
+        : existing.endDate;
+    const datesConfirmed = Boolean(nextStart && nextEnd);
     const nextStatus =
       data.status ||
       (existing.status === 'RENEWED' || existing.status === 'CANCELLED'
         ? existing.status
-        : computeLiveStatus({ status: 'ACTIVE', endDate: nextEndDate }));
+        : computeLiveStatus({ status: 'ACTIVE', endDate: nextEnd, datesConfirmed }));
 
     const updated = await prisma.canalSubscription.update({
       where: { id },
@@ -408,8 +467,9 @@ export class SubscriptionsService {
         ...(data.bouquet !== undefined ? { bouquet: data.bouquet.trim() } : {}),
         ...(data.amountFcfa !== undefined ? { amountFcfa: Math.round(data.amountFcfa) } : {}),
         ...(data.durationMonths !== undefined ? { durationMonths: data.durationMonths } : {}),
-        ...(data.startDate ? { startDate: new Date(data.startDate) } : {}),
-        ...(data.endDate ? { endDate: nextEndDate } : {}),
+        startDate: nextStart,
+        endDate: nextEnd,
+        datesConfirmed,
         status: nextStatus,
         ...(data.renewalIntent !== undefined ? { renewalIntent: data.renewalIntent } : {}),
         ...(data.paymentManagerId !== undefined ? { paymentManagerId: data.paymentManagerId } : {}),
@@ -420,7 +480,7 @@ export class SubscriptionsService {
       },
     });
 
-    emitCanalUpdated(updated);
+    emitCanalUpdated(this.enrichSubscription(updated));
     return this.enrichSubscription(updated);
   }
 
@@ -450,7 +510,8 @@ export class SubscriptionsService {
       data: {
         paymentManagerId: resolvedManagerId,
         forwardedAt: new Date(),
-        renewalIntent: sub.renewalIntent === 'NONE' || sub.renewalIntent === 'PENDING_REPLY' ? 'WILL_PAY' : sub.renewalIntent,
+        renewalIntent:
+          sub.renewalIntent === 'NONE' || sub.renewalIntent === 'PENDING_REPLY' ? 'WILL_PAY' : sub.renewalIntent,
       },
       include: {
         subscriber: true,
@@ -512,10 +573,9 @@ export class SubscriptionsService {
         : current.amountFcfa;
     const nextBouquet = (params.bouquet || current.requestedBouquet || current.bouquet).trim();
 
-    // Si l'abonnement n'est pas encore expiré, la nouvelle période repart à la date de fin actuelle ; sinon à aujourd'hui
     const baseStart = params.startDate
       ? new Date(params.startDate)
-      : current.endDate > now
+      : current.endDate && current.endDate > now
       ? new Date(current.endDate)
       : now;
     const nextEnd = params.endDate ? new Date(params.endDate) : addMonthsToDate(baseStart, durationMonths);
@@ -541,7 +601,8 @@ export class SubscriptionsService {
           amountFcfa: paidAmountFcfa,
           startDate: baseStart,
           endDate: nextEnd,
-          status: computeLiveStatus({ status: 'ACTIVE', endDate: nextEnd }, now),
+          datesConfirmed: true,
+          status: computeLiveStatus({ status: 'ACTIVE', endDate: nextEnd, datesConfirmed: true }, now),
           renewalIntent: 'NONE',
           paymentManagerId: current.paymentManagerId || params.actorId || null,
           renewedFromId: current.id,
@@ -606,11 +667,159 @@ export class SubscriptionsService {
       })
       .catch(() => undefined);
 
-    emitCanalUpdated(nextCycle);
+    emitCanalUpdated(this.enrichSubscription(nextCycle));
     return {
       archived: archivedOld,
       renewedSubscription: this.enrichSubscription(nextCycle),
     };
+  }
+
+  /**
+   * Construit le texte du message de démarrage (onboarding) selon que les dates sont connues ou non.
+   */
+  public buildOnboardingMessage(sub: any, settings: CanalSettings): string {
+    const tpl =
+      sub.datesConfirmed && sub.endDate
+        ? settings.onboardingTemplateKnownDates
+        : settings.onboardingTemplateUnknownDates;
+    const daysRemaining = computeDaysRemaining(sub.endDate ? new Date(sub.endDate) : null, new Date(), settings.timezone);
+    return renderCanalTemplate(tpl, {
+      fullName: sub.subscriber.fullName,
+      decoderNumber: sub.decoderNumber,
+      bouquet: sub.bouquet,
+      endDate: sub.endDate ? new Date(sub.endDate) : null,
+      amountFcfa: sub.amountFcfa,
+      daysRemaining,
+      timezone: settings.timezone,
+    });
+  }
+
+  /**
+   * Envoie immédiatement le message de démarrage (initialisation + récupération de dates / opt-in).
+   */
+  public async sendOnboardingMessage(subscriptionId: string, opts?: { actorId?: string; force?: boolean }) {
+    const sub = await prisma.canalSubscription.findUnique({
+      where: { id: subscriptionId },
+      include: { subscriber: true },
+    });
+    if (!sub) throw new Error('Abonnement introuvable');
+    if (sub.subscriber.optOut) return { sent: false, reason: 'Abonné désinscrit (STOP)' };
+
+    if (!opts?.force && sub.subscriber.onboardingStatus === 'CONFIRMED') {
+      return { sent: false, reason: 'Suivi déjà confirmé par le client' };
+    }
+
+    const settings = await getCanalSettings();
+    if (settings.verifyWhatsAppBeforeSend && sub.subscriber.whatsappVerified === null) {
+      const check = await whatsAppService.verifyWhatsAppNumber(sub.subscriber.phone);
+      if (check === 'exists') {
+        await prisma.canalSubscriber.update({ where: { id: sub.subscriberId }, data: { whatsappVerified: true } });
+      } else if (check === 'not_found') {
+        await prisma.canalSubscriber.update({ where: { id: sub.subscriberId }, data: { whatsappVerified: false } });
+        return { sent: false, reason: 'Numéro non enregistré sur WhatsApp' };
+      }
+    } else if (sub.subscriber.whatsappVerified === false) {
+      return { sent: false, reason: 'Numéro marqué inexistant sur WhatsApp' };
+    }
+
+    const message = this.buildOnboardingMessage(sub, settings);
+    const now = new Date();
+    const typingDelayMs = Math.min(Math.max(message.length * 25, 1400), 4500);
+    const result = await whatsAppService.sendWhatsAppMessage(sub.subscriber.phone, message, { typingDelayMs });
+    const sentOk = !result?.simulated;
+
+    await prisma.canalReminder.create({
+      data: {
+        subscriptionId: sub.id,
+        subscriberId: sub.subscriberId,
+        reminderType: 'ONBOARDING',
+        status: sentOk ? 'sent' : 'failed',
+        scheduledAt: now,
+        sentAt: sentOk ? now : null,
+        message,
+        error: sentOk ? null : String(result?.error || result?.message || 'WhatsApp déconnecté'),
+        createdById: opts?.actorId || null,
+      },
+    });
+
+    if (sentOk) {
+      await prisma.canalMessage.create({
+        data: {
+          subscriberId: sub.subscriberId,
+          subscriptionId: sub.id,
+          direction: 'outbound',
+          content: message,
+          sentByAgentId: opts?.actorId || null,
+        },
+      });
+      await prisma.canalSubscriber.update({
+        where: { id: sub.subscriberId },
+        data: {
+          onboardingStatus:
+            sub.subscriber.onboardingStatus === 'CONFIRMED' ? 'CONFIRMED' : 'PENDING_CONFIRMATION',
+          onboardingSentAt: now,
+          lastOutboundAt: now,
+        },
+      });
+      const updated = await prisma.canalSubscription.update({
+        where: { id: sub.id },
+        data: { lastReminderType: 'ONBOARDING', lastRemindedAt: now },
+        include: { subscriber: true, paymentManager: { select: { id: true, name: true, email: true } } },
+      });
+      emitCanalUpdated(this.enrichSubscription(updated));
+    }
+
+    return {
+      sent: sentOk,
+      message,
+      error: sentOk ? null : String(result?.error || result?.message || 'WhatsApp déconnecté'),
+    };
+  }
+
+  /**
+   * Planifie l'envoi étalé anti-ban des messages de démarrage pour tous les abonnés non initialisés
+   * (ou dont les dates sont inconnues).
+   */
+  public async queueBulkOnboarding(opts?: { onlyUnknownDates?: boolean; actorId?: string }) {
+    const settings = await getCanalSettings();
+    const subs = await prisma.canalSubscription.findMany({
+      where: {
+        status: { notIn: ['RENEWED', 'CANCELLED'] },
+        ...(opts?.onlyUnknownDates ? { datesConfirmed: false } : {}),
+        subscriber: {
+          optOut: false,
+          whatsappVerified: { not: false },
+          onboardingStatus: 'NOT_SENT',
+        },
+        reminders: { none: { reminderType: 'ONBOARDING', status: { in: ['pending', 'sent'] } } },
+      },
+      include: { subscriber: true },
+      orderBy: [{ datesConfirmed: 'asc' }, { createdAt: 'asc' }],
+      take: settings.maxOnboardingPerDay,
+    });
+
+    let cursorMs = Date.now();
+    let queued = 0;
+    for (const sub of subs) {
+      if (queued > 0) {
+        cursorMs += randInt(Math.max(45, settings.minGapSeconds), Math.max(90, settings.maxGapSeconds)) * 1000;
+      }
+      const message = this.buildOnboardingMessage(sub, settings);
+      await prisma.canalReminder.create({
+        data: {
+          subscriptionId: sub.id,
+          subscriberId: sub.subscriberId,
+          reminderType: 'ONBOARDING',
+          status: 'pending',
+          scheduledAt: new Date(cursorMs),
+          message,
+          createdById: opts?.actorId || null,
+        },
+      });
+      queued++;
+    }
+
+    return { queued, maxOnboardingPerDay: settings.maxOnboardingPerDay };
   }
 
   /**
@@ -630,7 +839,21 @@ export class SubscriptionsService {
     }
 
     const settings = await getCanalSettings();
-    const daysRemaining = computeDaysRemaining(sub.endDate, new Date(), settings.timezone);
+
+    // Vérification anti-ban : s'assurer que le numéro existe sur WhatsApp avant le premier envoi
+    if (settings.verifyWhatsAppBeforeSend && sub.subscriber.whatsappVerified === null) {
+      const check = await whatsAppService.verifyWhatsAppNumber(sub.subscriber.phone);
+      if (check === 'exists') {
+        await prisma.canalSubscriber.update({ where: { id: sub.subscriberId }, data: { whatsappVerified: true } });
+      } else if (check === 'not_found') {
+        await prisma.canalSubscriber.update({ where: { id: sub.subscriberId }, data: { whatsappVerified: false } });
+        return { sent: false, reason: 'Numéro non enregistré sur WhatsApp' };
+      }
+    } else if (sub.subscriber.whatsappVerified === false) {
+      return { sent: false, reason: 'Numéro marqué inexistant sur WhatsApp' };
+    }
+
+    const daysRemaining = computeDaysRemaining(sub.endDate ? new Date(sub.endDate) : null, new Date(), settings.timezone);
     const reminderType =
       opts?.reminderType || resolveReminderTypeForDays(daysRemaining, settings) || 'MANUAL';
 
@@ -646,9 +869,9 @@ export class SubscriptionsService {
     let message = opts?.customMessage?.trim();
     if (!message) {
       const pool =
-        daysRemaining < 0
+        daysRemaining !== null && daysRemaining < 0
           ? settings.templatesPostExpiry
-          : daysRemaining <= 1
+          : daysRemaining !== null && daysRemaining <= 1
           ? settings.templatesLastDay
           : settings.templatesBeforeExpiry;
       const picked = pool[sub.reminderCount % pool.length];
@@ -656,7 +879,7 @@ export class SubscriptionsService {
         fullName: sub.subscriber.fullName,
         decoderNumber: sub.decoderNumber,
         bouquet: sub.bouquet,
-        endDate: sub.endDate,
+        endDate: sub.endDate ? new Date(sub.endDate) : null,
         amountFcfa: sub.amountFcfa,
         daysRemaining,
         timezone: settings.timezone,
@@ -667,7 +890,7 @@ export class SubscriptionsService {
     }
 
     const now = new Date();
-    const typingDelayMs = Math.min(Math.max(message.length * 25, 1200), 4500);
+    const typingDelayMs = Math.min(Math.max(message.length * 25, 1400), 4500);
     const result = await whatsAppService.sendWhatsAppMessage(sub.subscriber.phone, message, { typingDelayMs });
 
     const sentOk = !result?.simulated;
@@ -713,7 +936,7 @@ export class SubscriptionsService {
           paymentManager: { select: { id: true, name: true, email: true } },
         },
       });
-      emitCanalUpdated(updated);
+      emitCanalUpdated(this.enrichSubscription(updated));
     }
 
     return {
@@ -725,89 +948,268 @@ export class SubscriptionsService {
   }
 
   /**
-   * Planificateur automatique : envoie les rappels J-4 / J-3 / J-1 / J+1 avec sécurité anti-ban.
+   * Dépile une relance planifiée (`status = 'pending'`) tout en respectant l'anti-ban.
+   */
+  private async deliverPendingReminder(rem: any, settings: CanalSettings): Promise<boolean> {
+    const sub = rem.subscription;
+    const subscriber = rem.subscriber;
+    const now = new Date();
+
+    const skip = async (reason: string) => {
+      await prisma.canalReminder.update({ where: { id: rem.id }, data: { status: 'skipped', error: reason } });
+      return false;
+    };
+
+    if (!sub || !subscriber) return skip('Abonnement supprimé');
+    if (subscriber.optOut) return skip('Abonné désinscrit (STOP)');
+    if (sub.status === 'RENEWED' || sub.status === 'CANCELLED') return skip('Déjà renouvelé/annulé');
+
+    if (settings.verifyWhatsAppBeforeSend && subscriber.whatsappVerified === null) {
+      const check = await whatsAppService.verifyWhatsAppNumber(subscriber.phone);
+      if (check === 'exists') {
+        await prisma.canalSubscriber.update({ where: { id: subscriber.id }, data: { whatsappVerified: true } });
+      } else if (check === 'not_found') {
+        await prisma.canalSubscriber.update({ where: { id: subscriber.id }, data: { whatsappVerified: false } });
+        return skip('Numéro inexistant sur WhatsApp');
+      }
+    } else if (subscriber.whatsappVerified === false) {
+      return skip('Numéro inexistant sur WhatsApp');
+    }
+
+    const typingDelayMs = Math.min(Math.max(rem.message.length * 25, 1400), 4500);
+    const result = await whatsAppService.sendWhatsAppMessage(subscriber.phone, rem.message, { typingDelayMs });
+    const sentOk = !result?.simulated;
+
+    await prisma.canalReminder.update({
+      where: { id: rem.id },
+      data: {
+        status: sentOk ? 'sent' : 'failed',
+        sentAt: sentOk ? now : null,
+        error: sentOk ? null : String(result?.error || result?.message || 'Échec envoi'),
+      },
+    });
+
+    if (sentOk) {
+      await prisma.canalMessage.create({
+        data: {
+          subscriberId: subscriber.id,
+          subscriptionId: sub.id,
+          direction: 'outbound',
+          content: rem.message,
+          sentByAgentId: rem.createdById || null,
+        },
+      });
+      await prisma.canalSubscriber.update({
+        where: { id: subscriber.id },
+        data: {
+          lastOutboundAt: now,
+          ...(rem.reminderType === 'ONBOARDING' && subscriber.onboardingStatus === 'NOT_SENT'
+            ? { onboardingStatus: 'PENDING_CONFIRMATION', onboardingSentAt: now }
+            : {}),
+        },
+      });
+      const updated = await prisma.canalSubscription.update({
+        where: { id: sub.id },
+        data: {
+          lastReminderType: rem.reminderType,
+          lastRemindedAt: now,
+          ...(rem.reminderType !== 'ONBOARDING'
+            ? {
+                reminderCount: { increment: 1 },
+                renewalIntent: sub.renewalIntent === 'NONE' ? 'PENDING_REPLY' : sub.renewalIntent,
+              }
+            : {}),
+          status: computeLiveStatus(sub, now),
+        },
+        include: { subscriber: true, paymentManager: { select: { id: true, name: true, email: true } } },
+      });
+      emitCanalUpdated(this.enrichSubscription(updated));
+    }
+
+    return sentOk;
+  }
+
+  /**
+   * Planificateur non bloquant :
+   * 1) Planifie en base les rappels d'échéance dus avec `scheduledAt` étalé (anti-ban)
+   * 2) Envoie les messages `pending` arrivés à échéance dans les limites horaires et journalières
+   * 3) Envoie les alertes SLA aux gestionnaires si un `WILL_PAY` traîne
    */
   public async tick(options?: { ignoreQuietHours?: boolean }) {
-    if (this.running) return { processed: 0, sent: 0, skipped: 0, reason: 'Déjà en cours' };
+    if (this.running) return { processed: 0, sent: 0, skipped: 0, queued: 0, reason: 'Déjà en cours' };
     this.running = true;
     let processed = 0;
     let sent = 0;
     let skipped = 0;
+    let queued = 0;
 
     try {
       const settings = await getCanalSettings();
-      if (!settings.autoRemindersEnabled) {
-        return { processed: 0, sent: 0, skipped: 0, reason: 'Rappels automatiques désactivés' };
-      }
-
       const now = new Date();
-      if (!options?.ignoreQuietHours && !isWithinSendingHours(now, settings)) {
-        return { processed: 0, sent: 0, skipped: 0, reason: 'Hors plage horaire autorisée' };
+
+      // 1. Alertes SLA pour gestionnaires (même hors heures d'envoi WhatsApp client)
+      const slaCutoff = new Date(now.getTime() - settings.managerAlertDelayHours * 3_600_000);
+      const overduePayIntents = await prisma.canalSubscription.findMany({
+        where: {
+          status: { notIn: ['RENEWED', 'CANCELLED'] },
+          renewalIntent: { in: ['WILL_PAY', 'CHANGE_BOUQUET'] },
+          forwardedAt: { lte: slaCutoff },
+          OR: [{ lastManagerAlertAt: null }, { lastManagerAlertAt: { lte: slaCutoff } }],
+        },
+        include: { subscriber: true, paymentManager: { select: { id: true, name: true, email: true } } },
+        take: 10,
+      });
+
+      for (const s of overduePayIntents) {
+        await prisma.canalSubscription.update({
+          where: { id: s.id },
+          data: { lastManagerAlertAt: now },
+        });
+        emitCanalIntentAlert({
+          subscriptionId: s.id,
+          subscriberId: s.subscriberId,
+          intent: s.renewalIntent,
+          paymentManagerId: s.paymentManagerId,
+          message: `⏰ Relance gestionnaire : ${s.subscriber.fullName} attend son réabonnement (${s.bouquet} - ${formatFcfa(s.amountFcfa)})`,
+          subscription: this.enrichSubscription(s),
+        });
       }
 
-      const sentLast24h = await prisma.canalReminder.count({
-        where: { status: 'sent', sentAt: { gte: new Date(Date.now() - 86_400_000) } },
-      });
-      let remainingQuota = settings.maxPerDay - sentLast24h;
-      if (remainingQuota <= 0) {
-        return { processed: 0, sent: 0, skipped: 0, reason: 'Plafond journalier atteint' };
+      if (!settings.autoRemindersEnabled) {
+        return { processed, sent, skipped, queued, reason: 'Rappels automatiques désactivés' };
+      }
+
+      if (!options?.ignoreQuietHours && !isWithinSendingHours(now, settings)) {
+        return { processed, sent, skipped, queued, reason: 'Hors plage horaire autorisée' };
       }
 
       const status = await whatsAppService.getInstanceStatus();
       if (!status.connected) {
-        return { processed: 0, sent: 0, skipped: 0, reason: 'WhatsApp déconnecté' };
+        return { processed, sent, skipped, queued, reason: 'WhatsApp déconnecté' };
       }
 
+      // 2. Planifier les nouveaux rappels J-X / J+X dus (sans bloquer avec sleep)
       const candidates = await prisma.canalSubscription.findMany({
         where: {
           status: { in: ['ACTIVE', 'EXPIRING_SOON', 'EXPIRED'] },
+          datesConfirmed: true,
+          endDate: { not: null },
           renewalIntent: { notIn: ['PAID_CONFIRMED', 'REFUSED', 'WILL_PAY'] },
-          subscriber: { optOut: false },
+          subscriber: { optOut: false, whatsappVerified: { not: false } },
         },
         include: { subscriber: true },
         orderBy: { endDate: 'asc' },
         take: 250,
       });
 
+      const lastScheduled = await prisma.canalReminder.findFirst({
+        where: { status: { in: ['pending', 'sent'] } },
+        orderBy: { scheduledAt: 'desc' },
+        select: { scheduledAt: true },
+      });
+      let scheduleCursorMs = Math.max(now.getTime(), lastScheduled?.scheduledAt?.getTime() || 0);
+
       for (const sub of candidates) {
-        if (remainingQuota <= 0) break;
         const daysRemaining = computeDaysRemaining(sub.endDate, now, settings.timezone);
         const reminderType = resolveReminderTypeForDays(daysRemaining, settings);
         if (!reminderType) continue;
 
-        // Mise à jour préventive du statut live (ACTIVE -> EXPIRING_SOON / EXPIRED)
         const liveStatus = computeLiveStatus(sub, now);
         if (liveStatus !== sub.status) {
           await prisma.canalSubscription.update({ where: { id: sub.id }, data: { status: liveStatus } });
         }
 
-        const alreadySent = await prisma.canalReminder.findFirst({
-          where: { subscriptionId: sub.id, reminderType, status: 'sent' },
-        });
-        if (alreadySent) continue;
-
-        // Si le client a reporté à une date précise future, attendre cette date
         if (sub.renewalIntent === 'POSTPONED' && sub.promisedPayDate && sub.promisedPayDate > now) {
-          skipped++;
           continue;
         }
 
-        if (sent > 0) {
-          await sleep(randInt(settings.minGapSeconds, settings.maxGapSeconds) * 1000);
+        const existingRem = await prisma.canalReminder.findFirst({
+          where: { subscriptionId: sub.id, reminderType, status: { in: ['pending', 'sent'] } },
+        });
+        if (existingRem) continue;
+
+        const pool =
+          daysRemaining !== null && daysRemaining < 0
+            ? settings.templatesPostExpiry
+            : daysRemaining !== null && daysRemaining <= 1
+            ? settings.templatesLastDay
+            : settings.templatesBeforeExpiry;
+        const picked = pool[sub.reminderCount % pool.length];
+        let message = renderCanalTemplate(picked, {
+          fullName: sub.subscriber.fullName,
+          decoderNumber: sub.decoderNumber,
+          bouquet: sub.bouquet,
+          endDate: sub.endDate,
+          amountFcfa: sub.amountFcfa,
+          daysRemaining,
+          timezone: settings.timezone,
+        });
+        if (settings.includeStopFooter && settings.stopFooter) {
+          message = `${message}\n\n${settings.stopFooter}`;
         }
-        if (!options?.ignoreQuietHours && !isWithinSendingHours(new Date(), settings)) break;
+
+        scheduleCursorMs = Math.max(now.getTime(), scheduleCursorMs) + (queued > 0 ? randInt(settings.minGapSeconds, settings.maxGapSeconds) * 1000 : 0);
+        await prisma.canalReminder.create({
+          data: {
+            subscriptionId: sub.id,
+            subscriberId: sub.subscriberId,
+            reminderType,
+            status: 'pending',
+            scheduledAt: new Date(scheduleCursorMs),
+            message,
+          },
+        });
+        queued++;
+      }
+
+      // 3. Dépiler les messages `pending` arrivés à l'heure prévue, dans le respect des quotas
+      const dayAgo = new Date(Date.now() - 86_400_000);
+      const [sentReminders24h, sentOnboarding24h, lastSent] = await Promise.all([
+        prisma.canalReminder.count({
+          where: { status: 'sent', reminderType: { not: 'ONBOARDING' }, sentAt: { gte: dayAgo } },
+        }),
+        prisma.canalReminder.count({
+          where: { status: 'sent', reminderType: 'ONBOARDING', sentAt: { gte: dayAgo } },
+        }),
+        prisma.canalReminder.findFirst({
+          where: { status: 'sent' },
+          orderBy: { sentAt: 'desc' },
+          select: { sentAt: true },
+        }),
+      ]);
+
+      let remQuota = settings.maxPerDay - sentReminders24h;
+      let onbQuota = settings.maxOnboardingPerDay - sentOnboarding24h;
+
+      // Respecter le gap minimum même entre deux ticks successifs
+      if (lastSent?.sentAt && now.getTime() - lastSent.sentAt.getTime() < settings.minGapSeconds * 1000) {
+        return { processed, sent, skipped, queued, reason: 'Pause anti-ban entre envois' };
+      }
+
+      const dueReminders = await prisma.canalReminder.findMany({
+        where: { status: 'pending', scheduledAt: { lte: now } },
+        include: { subscription: true, subscriber: true },
+        orderBy: { scheduledAt: 'asc' },
+        take: options?.ignoreQuietHours ? 10 : 1, // En mode normal : 1 envoi par tick de 60s pour étalement maximal
+      });
+
+      for (const rem of dueReminders) {
+        const isOnboarding = rem.reminderType === 'ONBOARDING';
+        if (isOnboarding && onbQuota <= 0) continue;
+        if (!isOnboarding && remQuota <= 0) continue;
 
         processed++;
-        const res = await this.sendSubscriptionReminder(sub.id, { reminderType });
-        if (res.sent) {
+        const ok = await this.deliverPendingReminder(rem, settings);
+        if (ok) {
           sent++;
-          remainingQuota--;
+          if (isOnboarding) onbQuota--;
+          else remQuota--;
         } else {
           skipped++;
         }
       }
 
-      return { processed, sent, skipped };
+      return { processed, sent, skipped, queued };
     } finally {
       this.running = false;
     }
@@ -815,8 +1217,11 @@ export class SubscriptionsService {
 
   /**
    * Traite un message WhatsApp entrant si l'expéditeur est un abonné Canal+ suivi.
-   * Retourne `{ handled: true }` si le message a été pris en charge par le module Canal+,
-   * ou `{ handled: false }` pour laisser le workflow standard continuer.
+   * Gère :
+   *  - Opt-out / Opt-in (STOP / START)
+   *  - Accord d'initialisation (OUI)
+   *  - Récupération automatique des dates d'abonnement / fin inconnues
+   *  - Intentions de paiement / changement de bouquet / questions via Prompt Canal+
    */
   public async handleSubscriberInbound(params: {
     phone: string;
@@ -831,9 +1236,10 @@ export class SubscriptionsService {
         OR: [{ phone: normalizedPhone }, { realPhone: normalizedPhone }, { whatsappLid: params.phone }],
       },
       include: {
+        messages: { orderBy: { createdAt: 'desc' }, take: 6 },
         subscriptions: {
-          where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'EXPIRED'] } },
-          orderBy: { endDate: 'asc' },
+          where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'EXPIRED', 'DATES_UNKNOWN'] } },
+          orderBy: [{ datesConfirmed: 'asc' }, { endDate: 'asc' }],
           take: 1,
         },
       },
@@ -844,10 +1250,12 @@ export class SubscriptionsService {
     }
 
     const activeSub = subscriber.subscriptions[0];
-    // Ne capturer automatiquement la réponse que si l'abonnement expire bientôt / a reçu un rappel / est expiré récemment
     const daysRemaining = computeDaysRemaining(activeSub.endDate);
+    const awaitingOnboarding = subscriber.onboardingStatus === 'PENDING_CONFIRMATION';
     const isInRenewalWindow =
-      daysRemaining <= 7 ||
+      !activeSub.datesConfirmed ||
+      awaitingOnboarding ||
+      (daysRemaining !== null && daysRemaining <= 7) ||
       activeSub.reminderCount > 0 ||
       activeSub.renewalIntent === 'PENDING_REPLY' ||
       activeSub.renewalIntent === 'WILL_PAY' ||
@@ -857,7 +1265,6 @@ export class SubscriptionsService {
       return { handled: false };
     }
 
-    // Anti-doublon strict
     if (params.whatsappMessageId) {
       const dup = await prisma.canalMessage.findUnique({
         where: { whatsappMessageId: params.whatsappMessageId },
@@ -875,7 +1282,13 @@ export class SubscriptionsService {
 
       await prisma.canalSubscriber.update({
         where: { id: subscriber.id },
-        data: { optOut: isStop, optOutAt: isStop ? now : null, lastInboundAt: now, lastOutboundAt: now },
+        data: {
+          optOut: isStop,
+          optOutAt: isStop ? now : null,
+          onboardingStatus: isStop ? 'DECLINED' : 'CONFIRMED',
+          lastInboundAt: now,
+          lastOutboundAt: now,
+        },
       });
       if (isStop) {
         await prisma.canalSubscription.update({
@@ -890,7 +1303,7 @@ export class SubscriptionsService {
           direction: 'inbound',
           content: params.text,
           whatsappMessageId: params.whatsappMessageId,
-          detectedIntent: isStop ? 'REFUSED' : 'PENDING_REPLY',
+          detectedIntent: isStop ? 'REFUSED' : 'OPT_IN_CONFIRMED',
         },
       });
       await whatsAppService.sendWhatsAppMessage(subscriber.phone, reply);
@@ -900,10 +1313,17 @@ export class SubscriptionsService {
       return { handled: true, intent: isStop ? 'REFUSED' : 'START', subscriptionId: activeSub.id };
     }
 
+    const settings = await getCanalSettings();
     const detected = await analyzeCanalPaymentIntent({
       inboundText: params.text,
+      subscriberName: subscriber.fullName,
+      decoderNumber: activeSub.decoderNumber,
       bouquet: activeSub.bouquet,
       amountFcfa: activeSub.amountFcfa,
+      datesConfirmed: activeSub.datesConfirmed,
+      awaitingOnboarding,
+      recentMessages: subscriber.messages.slice().reverse(),
+      settings,
     });
 
     await prisma.canalMessage.create({
@@ -921,23 +1341,78 @@ export class SubscriptionsService {
       where: { id: subscriber.id },
       data: {
         lastInboundAt: now,
+        whatsappVerified: true,
+        ...(detected.intent !== 'REFUSED' && awaitingOnboarding ? { onboardingStatus: 'CONFIRMED' } : {}),
+        ...(detected.intent === 'REFUSED' ? { onboardingStatus: 'DECLINED' } : {}),
         ...(detected.paymentMethod ? { preferredPaymentMethod: detected.paymentMethod } : {}),
       },
     });
 
-    const settings = await getCanalSettings();
+    // Mise à jour automatique des dates récupérées (ou formule/décodeur)
+    let nextStartDate = activeSub.startDate;
+    let nextEndDate = activeSub.endDate;
+    let nextDatesConfirmed = activeSub.datesConfirmed;
+    let nextBouquet = activeSub.bouquet;
+    let nextAmountFcfa = activeSub.amountFcfa;
+    let nextDecoder = activeSub.decoderNumber;
+
+    if (detected.extractedEndDateIso || detected.extractedStartDateIso) {
+      nextEndDate = detected.extractedEndDateIso
+        ? new Date(detected.extractedEndDateIso)
+        : addMonthsToDate(new Date(detected.extractedStartDateIso!), activeSub.durationMonths || 1);
+      nextStartDate = detected.extractedStartDateIso
+        ? new Date(detected.extractedStartDateIso)
+        : addMonthsToDate(nextEndDate, -(activeSub.durationMonths || 1));
+      nextDatesConfirmed = true;
+    }
+
+    if (detected.extractedBouquet) {
+      const foundB = settings.bouquetCatalog.find(
+        (b) =>
+          b.label.toLowerCase() === detected.extractedBouquet!.toLowerCase() ||
+          b.code.toLowerCase() === detected.extractedBouquet!.toLowerCase()
+      );
+      nextBouquet = foundB?.label || detected.extractedBouquet;
+      if (foundB) nextAmountFcfa = foundB.monthlyPriceFcfa * (activeSub.durationMonths || 1);
+    }
+
+    if (detected.extractedDecoderNumber && (!activeSub.decoderNumber || activeSub.decoderNumber === 'A_PRECISER')) {
+      nextDecoder = detected.extractedDecoderNumber;
+    }
+
     let paymentManagerId = activeSub.paymentManagerId;
     let forwardedAt = activeSub.forwardedAt;
-
-    if ((detected.intent === 'WILL_PAY' || detected.intent === 'CHANGE_BOUQUET') && settings.autoForwardToManager) {
+    if (
+      (detected.intent === 'WILL_PAY' || detected.intent === 'CHANGE_BOUQUET' || detected.intent === 'SAV_SIGNAL') &&
+      settings.autoForwardToManager
+    ) {
       paymentManagerId = await this.pickPaymentManagerId(activeSub.paymentManagerId || subscriber.assignedAgentId, settings);
       forwardedAt = now;
     }
 
+    const nextLiveStatus = computeLiveStatus(
+      { status: activeSub.status === 'DATES_UNKNOWN' ? 'ACTIVE' : activeSub.status, endDate: nextEndDate, datesConfirmed: nextDatesConfirmed },
+      now
+    );
+
     const updatedSub = await prisma.canalSubscription.update({
       where: { id: activeSub.id },
       data: {
-        renewalIntent: detected.intent,
+        startDate: nextStartDate,
+        endDate: nextEndDate,
+        datesConfirmed: nextDatesConfirmed,
+        bouquet: nextBouquet,
+        amountFcfa: nextAmountFcfa,
+        decoderNumber: nextDecoder,
+        status: nextLiveStatus,
+        renewalIntent:
+          detected.intent === 'OPT_IN_CONFIRMED' || detected.intent === 'DATE_PROVIDED'
+            ? activeSub.renewalIntent === 'NONE'
+              ? 'NONE'
+              : activeSub.renewalIntent
+            : detected.intent === 'QUESTION' || detected.intent === 'SAV_SIGNAL'
+            ? 'PENDING_REPLY'
+            : detected.intent,
         intentDetectedAt: now,
         intentSummary: detected.summary,
         ...(detected.requestedBouquet ? { requestedBouquet: detected.requestedBouquet } : {}),
@@ -954,8 +1429,22 @@ export class SubscriptionsService {
 
     emitCanalUpdated(this.enrichSubscription(updatedSub));
 
-    // Réponse automatique contextuelle + Alerte gestionnaire
-    if (detected.intent === 'WILL_PAY' || detected.intent === 'CHANGE_BOUQUET') {
+    // Réponses contextuelles & notifications temps réel
+    const firstName = subscriber.fullName.split(/\s+/)[0] || '';
+    let autoReply: string | null = null;
+
+    if (detected.intent === 'DATE_PROVIDED' && nextEndDate) {
+      const remDays = computeDaysRemaining(nextEndDate, now, settings.timezone);
+      if (remDays !== null && remDays <= 3) {
+        autoReply = `Merci ${firstName} ✅ C'est enregistré pour votre décodeur *${nextDecoder}* (*${nextBouquet}*, fin le *${formatDateFr(nextEndDate, settings.timezone)}*).\n\nVotre échéance est proche (${remDays <= 0 ? 'expirée' : `dans ${remDays} jour(s)`}) : voulez-vous déjà préparer le réabonnement (*${formatFcfa(nextAmountFcfa)}*) ? Répondez *OUI* pour payer maintenant.`;
+      } else {
+        autoReply = `Parfait ${firstName} ✅ Votre suivi est bien mis à jour : décodeur *${nextDecoder}* (*${nextBouquet}*) jusqu'au *${formatDateFr(nextEndDate, settings.timezone)}*. Nous vous préviendrons à temps avant la coupure !`;
+      }
+    } else if (detected.intent === 'OPT_IN_CONFIRMED') {
+      autoReply = nextDatesConfirmed
+        ? `Merci ${firstName} ✅ Votre suivi Canal+ est activé pour le décodeur *${nextDecoder}* (échéance *${formatDateFr(nextEndDate, settings.timezone)}*). Vous recevrez un rappel à temps pour éviter toute coupure.`
+        : `Merci ${firstName} ✅ Pour activer vos rappels sur le décodeur *${nextDecoder}*, indiquez-moi simplement votre *date d'abonnement ou de fin actuelle* (ex: 25/12/2026).`;
+    } else if (detected.intent === 'WILL_PAY' || detected.intent === 'CHANGE_BOUQUET') {
       emitCanalIntentAlert({
         subscriptionId: updatedSub.id,
         subscriberId: subscriber.id,
@@ -963,40 +1452,53 @@ export class SubscriptionsService {
         paymentManagerId,
         message: `💰 ${subscriber.fullName} souhaite ${
           detected.intent === 'CHANGE_BOUQUET' ? 'changer de formule / payer' : 'payer son réabonnement'
-        } (${activeSub.bouquet} - ${formatFcfa(activeSub.amountFcfa)})`,
+        } (${nextBouquet} - ${formatFcfa(nextAmountFcfa)})`,
         subscription: this.enrichSubscription(updatedSub),
       });
 
       if (settings.autoSendPaymentInstructions && settings.paymentInstructions) {
-        const reply =
+        autoReply =
           detected.intent === 'CHANGE_BOUQUET' && !detected.requestedBouquet
-            ? `Bien reçu ${subscriber.fullName.split(' ')[0]} 👍 Quelle nouvelle formule Canal+ souhaitez-vous (Access, Access+, Évasion, Évasion+, Tout Canal+) ? Un conseiller prépare votre réabonnement dès réception.`
+            ? `Bien reçu ${firstName} 👍 Quelle nouvelle formule Canal+ souhaitez-vous (Access, Access+, Évasion, Évasion+, Tout Canal+) ? Un conseiller prépare votre réabonnement dès réception.`
             : renderCanalTemplate(settings.paymentInstructions, {
                 fullName: subscriber.fullName,
-                decoderNumber: activeSub.decoderNumber,
-                bouquet: detected.requestedBouquet || activeSub.bouquet,
-                endDate: activeSub.endDate,
-                amountFcfa: activeSub.amountFcfa,
-                daysRemaining,
+                decoderNumber: nextDecoder,
+                bouquet: detected.requestedBouquet || nextBouquet,
+                endDate: nextEndDate,
+                amountFcfa: nextAmountFcfa,
+                daysRemaining: computeDaysRemaining(nextEndDate),
                 timezone: settings.timezone,
               });
-        await whatsAppService.sendWhatsAppMessage(subscriber.phone, reply);
-        await prisma.canalMessage.create({
-          data: {
-            subscriberId: subscriber.id,
-            subscriptionId: activeSub.id,
-            direction: 'outbound',
-            content: reply,
-          },
-        });
-        await prisma.canalSubscriber.update({ where: { id: subscriber.id }, data: { lastOutboundAt: new Date() } });
       }
-    } else if (detected.intent === 'POSTPONED') {
-      const reply = `C'est bien noté ${subscriber.fullName.split(' ')[0]} 👍 Nous restons disponibles dès que vous serez prêt(e) pour réactiver le décodeur *${activeSub.decoderNumber}*.`;
-      await whatsAppService.sendWhatsAppMessage(subscriber.phone, reply);
-      await prisma.canalMessage.create({
-        data: { subscriberId: subscriber.id, subscriptionId: activeSub.id, direction: 'outbound', content: reply },
+    } else if (detected.intent === 'SAV_SIGNAL') {
+      emitCanalIntentAlert({
+        subscriptionId: updatedSub.id,
+        subscriberId: subscriber.id,
+        intent: 'SAV_SIGNAL',
+        paymentManagerId,
+        message: `🛠️ ${subscriber.fullName} signale un souci technique/paiement (${nextDecoder})`,
+        subscription: this.enrichSubscription(updatedSub),
       });
+      autoReply =
+        detected.replyMessage ||
+        `Merci ${firstName}, votre message concernant le décodeur *${nextDecoder}* est transmis à un conseiller qui vérifie votre dossier immédiatement.`;
+    } else if (detected.intent === 'POSTPONED') {
+      autoReply = `C'est bien noté ${firstName} 👍 Nous restons disponibles dès que vous serez prêt(e) pour réactiver le décodeur *${nextDecoder}*.`;
+    } else if (detected.intent === 'QUESTION' && detected.replyMessage) {
+      autoReply = detected.replyMessage;
+    }
+
+    if (autoReply) {
+      await whatsAppService.sendWhatsAppMessage(subscriber.phone, autoReply);
+      await prisma.canalMessage.create({
+        data: {
+          subscriberId: subscriber.id,
+          subscriptionId: activeSub.id,
+          direction: 'outbound',
+          content: autoReply,
+        },
+      });
+      await prisma.canalSubscriber.update({ where: { id: subscriber.id }, data: { lastOutboundAt: new Date() } });
     }
 
     return { handled: true, intent: detected.intent, subscriptionId: activeSub.id };
@@ -1035,14 +1537,23 @@ export class SubscriptionsService {
       ? { OR: [{ paymentManagerId }, { subscriber: { assignedAgentId: paymentManagerId } }] }
       : {};
 
-    const [activeCount, expiringSoonCount, readyToPayCount, expiredCount, renewedThisMonth] = await Promise.all([
+    const [
+      activeCount,
+      expiringSoonCount,
+      readyToPayCount,
+      expiredCount,
+      datesUnknownCount,
+      onboardingNotSentCount,
+      renewedThisMonth,
+    ] = await Promise.all([
       prisma.canalSubscription.count({
-        where: { ...scopeWhere, status: { notIn: ['RENEWED', 'CANCELLED'] }, endDate: { gte: todayStart } },
+        where: { ...scopeWhere, status: { notIn: ['RENEWED', 'CANCELLED', 'DATES_UNKNOWN'] }, endDate: { gte: todayStart } },
       }),
       prisma.canalSubscription.count({
         where: {
           ...scopeWhere,
-          status: { notIn: ['RENEWED', 'CANCELLED'] },
+          status: { notIn: ['RENEWED', 'CANCELLED', 'DATES_UNKNOWN'] },
+          datesConfirmed: true,
           endDate: { gte: todayStart, lte: inFourDays },
         },
       }),
@@ -1054,7 +1565,26 @@ export class SubscriptionsService {
         },
       }),
       prisma.canalSubscription.count({
-        where: { ...scopeWhere, status: { notIn: ['RENEWED', 'CANCELLED'] }, endDate: { lt: todayStart } },
+        where: {
+          ...scopeWhere,
+          status: { notIn: ['RENEWED', 'CANCELLED', 'DATES_UNKNOWN'] },
+          datesConfirmed: true,
+          endDate: { lt: todayStart },
+        },
+      }),
+      prisma.canalSubscription.count({
+        where: {
+          ...scopeWhere,
+          status: { notIn: ['RENEWED', 'CANCELLED'] },
+          OR: [{ datesConfirmed: false }, { endDate: null }],
+        },
+      }),
+      prisma.canalSubscription.count({
+        where: {
+          ...scopeWhere,
+          status: { notIn: ['RENEWED', 'CANCELLED'] },
+          subscriber: { onboardingStatus: 'NOT_SENT', optOut: false },
+        },
       }),
       prisma.canalSubscription.findMany({
         where: { ...scopeWhere, status: 'RENEWED', paidAt: { gte: monthStart } },
@@ -1076,6 +1606,8 @@ export class SubscriptionsService {
       expiringSoonCount,
       readyToPayCount,
       expiredCount,
+      datesUnknownCount,
+      onboardingNotSentCount,
       renewedThisMonthCount: renewedThisMonth.length,
       revenueThisMonthFcfa,
       renewalRatePercent,
@@ -1085,6 +1617,8 @@ export class SubscriptionsService {
   /**
    * Import en masse depuis un fichier Excel (.xlsx) :
    * Colonnes supportées : Nom | Telephone | Decodeur | Formule | Montant | Date_Debut | Date_Fin
+   * Si Date_Debut et Date_Fin sont vides, le client est importé avec `datesUnknown: true`
+   * afin de récupérer la date par message WhatsApp de démarrage.
    */
   public async importFromExcelBuffer(buffer: Buffer, defaultManagerId?: string | null) {
     const workbook = new ExcelJS.Workbook();
@@ -1118,6 +1652,7 @@ export class SubscriptionsService {
     }
 
     let created = 0;
+    let unknownDatesCount = 0;
     const errors: Array<{ row: number; error: string }> = [];
 
     for (let r = 2; r <= sheet.rowCount; r++) {
@@ -1133,9 +1668,24 @@ export class SubscriptionsService {
         const rawStart = colStart >= 1 ? row.getCell(colStart).value : null;
         const rawEnd = colEnd >= 1 ? row.getCell(colEnd).value : null;
 
-        const startDate = rawStart instanceof Date ? rawStart : rawStart ? new Date(String(rawStart)) : new Date();
-        const endDate =
-          rawEnd instanceof Date ? rawEnd : rawEnd ? new Date(String(rawEnd)) : addMonthsToDate(startDate, 1);
+        const hasRawStart = Boolean(rawStart && String(rawStart).trim());
+        const hasRawEnd = Boolean(rawEnd && String(rawEnd).trim());
+        const datesUnknown = !hasRawStart && !hasRawEnd;
+
+        const startDate = hasRawStart
+          ? rawStart instanceof Date
+            ? rawStart
+            : new Date(String(rawStart))
+          : null;
+        const endDate = hasRawEnd
+          ? rawEnd instanceof Date
+            ? rawEnd
+            : new Date(String(rawEnd))
+          : startDate
+          ? addMonthsToDate(startDate, 1)
+          : null;
+
+        if (datesUnknown) unknownDatesCount++;
 
         await this.createSubscription({
           fullName: fullName || 'Abonné Canal+',
@@ -1145,6 +1695,8 @@ export class SubscriptionsService {
           amountFcfa: rawAmount && !isNaN(rawAmount) ? rawAmount : undefined,
           startDate,
           endDate,
+          datesUnknown,
+          sendOnboardingNow: false,
           paymentManagerId: defaultManagerId || null,
         });
         created++;
@@ -1153,7 +1705,7 @@ export class SubscriptionsService {
       }
     }
 
-    return { created, errors };
+    return { created, unknownDatesCount, errors };
   }
 
   public async exportSubscriptionsXlsx(filter?: string, paymentManagerId?: string): Promise<Buffer> {
@@ -1164,6 +1716,7 @@ export class SubscriptionsService {
     sheet.columns = [
       { header: 'Client', key: 'fullName', width: 24 },
       { header: 'Téléphone WhatsApp', key: 'phone', width: 18 },
+      { header: 'Onboarding', key: 'onboardingStatus', width: 18 },
       { header: 'N° Décodeur', key: 'decoderNumber', width: 18 },
       { header: 'Formule', key: 'bouquet', width: 16 },
       { header: 'Montant (FCFA)', key: 'amountFcfa', width: 16 },
@@ -1180,12 +1733,13 @@ export class SubscriptionsService {
       sheet.addRow({
         fullName: s.subscriber?.fullName || '',
         phone: s.subscriber?.phone || '',
+        onboardingStatus: s.subscriber?.onboardingStatus || 'NOT_SENT',
         decoderNumber: s.decoderNumber,
         bouquet: s.bouquet,
         amountFcfa: s.amountFcfa,
-        startDate: formatDateFr(new Date(s.startDate)),
-        endDate: formatDateFr(new Date(s.endDate)),
-        daysRemaining: s.daysRemaining,
+        startDate: formatDateFr(s.startDate ? new Date(s.startDate) : null),
+        endDate: formatDateFr(s.endDate ? new Date(s.endDate) : null),
+        daysRemaining: s.daysRemaining ?? 'N/A',
         computedStatus: s.computedStatus,
         renewalIntent: s.renewalIntent,
         manager: s.paymentManager?.name || 'Non attribué',
@@ -1197,6 +1751,10 @@ export class SubscriptionsService {
     const buf = await workbook.xlsx.writeBuffer();
     return Buffer.from(buf);
   }
+}
+
+function paymentManagerIdScope(id: string) {
+  return id;
 }
 
 export const subscriptionsService = new SubscriptionsService();

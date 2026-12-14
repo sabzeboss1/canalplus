@@ -7,7 +7,10 @@ import {
   renderCanalTemplate,
   resolveReminderTypeForDays,
 } from '../src/modules/subscriptions/subscriptions.service.js';
-import { detectCanalIntentByRules } from '../src/modules/subscriptions/subscriptions.intent.js';
+import {
+  detectCanalIntentByRules,
+  extractDatesFromFrenchText,
+} from '../src/modules/subscriptions/subscriptions.intent.js';
 import { DEFAULT_CANAL_SETTINGS } from '../src/modules/subscriptions/subscriptions.settings.js';
 
 describe('Module Canal+ — Utilitaires Dates, Templates & Rappels', () => {
@@ -27,25 +30,24 @@ describe('Module Canal+ — Utilitaires Dates, Templates & Rappels', () => {
     expect(mar10.toISOString().slice(0, 10)).toBe('2027-03-10');
   });
 
-  it('calcule les jours restants et sélectionne le bon palier J-4 / J-3 / J-1 / J+1', () => {
+  it('calcule les jours restants, DATES_UNKNOWN et les paliers J-3 / J-1 / J+1', () => {
     const now = new Date('2026-12-10T10:00:00.000Z');
     const in3Days = new Date('2026-12-13T10:00:00.000Z');
-    const in4Days = new Date('2026-12-14T10:00:00.000Z');
     const yesterday = new Date('2026-12-09T10:00:00.000Z');
 
     expect(computeDaysRemaining(in3Days, now, 'UTC')).toBe(3);
-    expect(computeDaysRemaining(in4Days, now, 'UTC')).toBe(4);
     expect(computeDaysRemaining(yesterday, now, 'UTC')).toBe(-1);
+    expect(computeDaysRemaining(null, now, 'UTC')).toBeNull();
 
-    expect(resolveReminderTypeForDays(4, DEFAULT_CANAL_SETTINGS)).toBe('J_MINUS_4');
     expect(resolveReminderTypeForDays(3, DEFAULT_CANAL_SETTINGS)).toBe('J_MINUS_3');
     expect(resolveReminderTypeForDays(1, DEFAULT_CANAL_SETTINGS)).toBe('J_MINUS_1');
     expect(resolveReminderTypeForDays(-1, DEFAULT_CANAL_SETTINGS)).toBe('J_PLUS_1');
-    expect(resolveReminderTypeForDays(10, DEFAULT_CANAL_SETTINGS)).toBeNull();
+    expect(resolveReminderTypeForDays(null, DEFAULT_CANAL_SETTINGS)).toBeNull();
 
-    expect(computeLiveStatus({ status: 'ACTIVE', endDate: in3Days }, now)).toBe('EXPIRING_SOON');
-    expect(computeLiveStatus({ status: 'ACTIVE', endDate: yesterday }, now)).toBe('EXPIRED');
-    expect(computeLiveStatus({ status: 'RENEWED', endDate: yesterday }, now)).toBe('RENEWED');
+    expect(computeLiveStatus({ status: 'ACTIVE', endDate: null, datesConfirmed: false }, now)).toBe('DATES_UNKNOWN');
+    expect(computeLiveStatus({ status: 'ACTIVE', endDate: in3Days, datesConfirmed: true }, now)).toBe('EXPIRING_SOON');
+    expect(computeLiveStatus({ status: 'ACTIVE', endDate: yesterday, datesConfirmed: true }, now)).toBe('EXPIRED');
+    expect(computeLiveStatus({ status: 'RENEWED', endDate: yesterday, datesConfirmed: true }, now)).toBe('RENEWED');
   });
 
   it('remplace proprement les variables du message WhatsApp Canal+', () => {
@@ -71,7 +73,36 @@ describe('Module Canal+ — Utilitaires Dates, Templates & Rappels', () => {
   });
 });
 
-describe('Module Canal+ — Détection d’intention de paiement', () => {
+describe('Module Canal+ — Extraction de dates & Détection d’intention', () => {
+  it('extrait correctement les dates de souscription, expiration et jours restants', () => {
+    const now = new Date('2026-12-14T10:00:00.000Z');
+
+    const startRes = extractDatesFromFrenchText('Je me suis abonné le 05/12/2026', now);
+    expect(startRes.startDateIso?.slice(0, 10)).toBe('2026-12-05');
+    expect(startRes.endDateIso?.slice(0, 10)).toBe('2027-01-05');
+
+    const endRes = extractDatesFromFrenchText('Ça expire le 28 décembre 2026', now);
+    expect(endRes.endDateIso?.slice(0, 10)).toBe('2026-12-28');
+
+    const remRes = extractDatesFromFrenchText('Il me reste 10 jours sur mon abonnement', now);
+    expect(remRes.endDateIso?.slice(0, 10)).toBe('2026-12-24');
+  });
+
+  it('détecte DATE_PROVIDED, OPT_IN_CONFIRMED et SAV_SIGNAL', () => {
+    const dateReply = detectCanalIntentByRules('Je suis sur Évasion+, ça finit le 22/12/2026', {
+      datesConfirmed: false,
+    });
+    expect(dateReply?.intent).toBe('DATE_PROVIDED');
+    expect(dateReply?.extractedBouquet).toBe('EVASION+');
+    expect(dateReply?.extractedEndDateIso?.slice(0, 10)).toBe('2026-12-22');
+
+    const optIn = detectCanalIntentByRules('Oui', { awaitingOnboarding: true });
+    expect(optIn?.intent).toBe('OPT_IN_CONFIRMED');
+
+    const sav = detectCanalIntentByRules("Mon image est coupée alors que j'ai déjà payé");
+    expect(sav?.intent).toBe('SAV_SIGNAL');
+  });
+
   it('détecte une intention de paiement immédiate (1, OUI, OM, MoMo)', () => {
     const r1 = detectCanalIntentByRules('1');
     expect(r1?.intent).toBe('WILL_PAY');
