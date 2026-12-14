@@ -25,6 +25,7 @@ import { followUpsRoutes } from './modules/followups/followups.controller.js';
 import { followUpsService } from './modules/followups/followups.service.js';
 import { subscriptionsRoutes } from './modules/subscriptions/subscriptions.controller.js';
 import { subscriptionsService } from './modules/subscriptions/subscriptions.service.js';
+import { DEFAULT_CANAL_SETTINGS } from './modules/subscriptions/subscriptions.settings.js';
 import { closingService } from './modules/leads/closing.service.js';
 import { backupService } from './modules/settings/backup.service.js';
 import { hashPassword } from './plugins/auth.js';
@@ -144,23 +145,61 @@ async function bootstrap() {
     // Ne JAMAIS écraser un prompt existant en base au redémarrage pour ne pas perdre les modifications de l'admin.
     try {
       const totalPrompts = await prisma.promptTemplate.count();
+      const canalOnlyMode = env.CANAL_ONLY_MODE !== 'false';
 
       if (totalPrompts === 0) {
         console.log('[Startup] Table des prompts vide — création du prompt initial...');
         await prisma.promptTemplate.create({
-          data: {
-            name: 'ICT Tourisme — Prompt Principal',
-            slug: 'ict-tourisme-principal',
-            description: 'Prompt système principal d\'ICT pour la qualification commerciale WhatsApp.',
-            prompt: SYSTEM_PROMPT_LEAD_QUALIFICATION,
-            isActive: true,
-            isDefault: true,
-            campaign: null,
-            version: PROMPT_VERSION,
-          },
+          data: canalOnlyMode
+            ? {
+                name: 'Espace Canal+ — Prompt Principal',
+                slug: 'espace-canal-plus',
+                description: "Prompt système principal d'Espace Canal+ pour l'accueil et le réabonnement WhatsApp.",
+                prompt: DEFAULT_CANAL_SETTINGS.aiSystemPrompt,
+                isActive: true,
+                isDefault: true,
+                campaign: 'canalplus',
+                version: '1.0.0',
+              }
+            : {
+                name: 'ICT Tourisme — Prompt Principal',
+                slug: 'ict-tourisme-principal',
+                description: 'Prompt système principal d\'ICT pour la qualification commerciale WhatsApp.',
+                prompt: SYSTEM_PROMPT_LEAD_QUALIFICATION,
+                isActive: true,
+                isDefault: true,
+                campaign: null,
+                version: PROMPT_VERSION,
+              },
         });
         console.log('✓ [Startup] Prompt initial créé et activé');
       } else {
+        if (canalOnlyMode) {
+          const oldIctActive = await prisma.promptTemplate.findFirst({
+            where: { slug: 'ict-tourisme-principal', isActive: true },
+          });
+          if (oldIctActive) {
+            await prisma.promptTemplate.update({
+              where: { id: oldIctActive.id },
+              data: { isActive: false },
+            });
+            await prisma.promptTemplate.upsert({
+              where: { slug: 'espace-canal-plus' },
+              create: {
+                name: 'Espace Canal+ — Prompt Principal',
+                slug: 'espace-canal-plus',
+                description: "Prompt système principal d'Espace Canal+ pour l'accueil et le réabonnement WhatsApp.",
+                prompt: DEFAULT_CANAL_SETTINGS.aiSystemPrompt,
+                isActive: true,
+                isDefault: true,
+                campaign: 'canalplus',
+                version: '1.0.0',
+              },
+              update: { isActive: true },
+            });
+            console.log('✓ [Startup] Bascule automatique du prompt actif vers "Espace Canal+ — Prompt Principal"');
+          }
+        }
         // Garantir qu'un seul prompt maximum est actif simultanément en base
         const activePrompts = await prisma.promptTemplate.findMany({
           where: { isActive: true },

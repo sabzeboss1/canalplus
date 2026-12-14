@@ -34,6 +34,9 @@ const envSchema = z.object({
   // Session & Mémoire IA
   SESSION_TTL_MINUTES: z.coerce.number().default(120), // 120 minutes (2 heures) d'inactivité avant réinitialisation automatique
 
+  // Mode dédié Canal+ (empêche tout basculement vers l'ancien bot ICT Tourisme)
+  CANAL_ONLY_MODE: z.string().default('true'),
+
   CORS_ORIGIN: z.string().default('*'),
 });
 

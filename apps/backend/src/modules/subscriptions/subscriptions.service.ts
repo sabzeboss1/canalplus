@@ -1225,16 +1225,27 @@ export class SubscriptionsService {
    */
   public async handleSubscriberInbound(params: {
     phone: string;
+    whatsappLid?: string;
+    pushName?: string;
     text: string;
     whatsappMessageId?: string;
+    createIfMissing?: boolean;
+    handleOutsideWindow?: boolean;
   }): Promise<{ handled: boolean; intent?: string; subscriptionId?: string }> {
     const normalizedPhone = normalizeCanalPhone(params.phone);
     if (!normalizedPhone) return { handled: false };
 
-    const subscriber = await prisma.canalSubscriber.findFirst({
-      where: {
-        OR: [{ phone: normalizedPhone }, { realPhone: normalizedPhone }, { whatsappLid: params.phone }],
-      },
+    const orFilters: any[] = [
+      { phone: normalizedPhone },
+      { realPhone: normalizedPhone },
+      { whatsappLid: params.phone },
+    ];
+    if (params.whatsappLid) {
+      orFilters.push({ whatsappLid: params.whatsappLid });
+    }
+
+    let subscriber = await prisma.canalSubscriber.findFirst({
+      where: { OR: orFilters },
       include: {
         messages: { orderBy: { createdAt: 'desc' }, take: 6 },
         subscriptions: {
@@ -1245,6 +1256,41 @@ export class SubscriptionsService {
       },
     });
 
+    if (!subscriber && params.createIfMissing) {
+      const createdSub = await prisma.canalSubscriber.create({
+        data: {
+          phone: normalizedPhone,
+          realPhone: normalizedPhone.includes('@lid') ? null : normalizedPhone,
+          whatsappLid: params.whatsappLid || (normalizedPhone.includes('@lid') ? normalizedPhone : null),
+          fullName: (params.pushName || 'Client Canal+').trim(),
+          onboardingStatus: 'PENDING_CONFIRMATION',
+          subscriptions: {
+            create: {
+              decoderNumber: 'A_PRECISER',
+              bouquet: 'Access',
+              durationMonths: 1,
+              amountFcfa: 5000,
+              datesConfirmed: false,
+              status: 'DATES_UNKNOWN',
+            },
+          },
+        },
+        include: {
+          messages: { orderBy: { createdAt: 'desc' }, take: 6 },
+          subscriptions: {
+            where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'EXPIRED', 'DATES_UNKNOWN'] } },
+            orderBy: [{ datesConfirmed: 'asc' }, { endDate: 'asc' }],
+            take: 1,
+          },
+        },
+      });
+      subscriber = createdSub;
+    } else if (subscriber && params.whatsappLid && !subscriber.whatsappLid) {
+      await prisma.canalSubscriber
+        .update({ where: { id: subscriber.id }, data: { whatsappLid: params.whatsappLid } })
+        .catch(() => undefined);
+    }
+
     if (!subscriber || subscriber.subscriptions.length === 0) {
       return { handled: false };
     }
@@ -1253,6 +1299,7 @@ export class SubscriptionsService {
     const daysRemaining = computeDaysRemaining(activeSub.endDate);
     const awaitingOnboarding = subscriber.onboardingStatus === 'PENDING_CONFIRMATION';
     const isInRenewalWindow =
+      params.handleOutsideWindow ||
       !activeSub.datesConfirmed ||
       awaitingOnboarding ||
       (daysRemaining !== null && daysRemaining <= 7) ||

@@ -16,6 +16,7 @@ export class WhatsAppService {
    * où le numéro réel n'est pas directement dans le JID.
    */
   private lidCache = new Map<string, string>();
+  private recentInboundDedup = new Map<string, number>();
 
   /**
    * Nettoie et normalise le numéro de téléphone WhatsApp
@@ -347,6 +348,7 @@ export class WhatsAppService {
    */
   public async handleInboundMessage(params: {
     rawPhone: string;
+    whatsappLid?: string;
     text: string;
     whatsappMessageId?: string;
     pushName?: string;
@@ -354,18 +356,52 @@ export class WhatsAppService {
     source?: string;
     campaign?: string;
   }) {
-    const { rawPhone, text, whatsappMessageId, pushName, messageType = 'text', source = 'whatsapp', campaign } = params;
+    const { rawPhone, whatsappLid, text, whatsappMessageId, pushName, messageType = 'text', source = 'whatsapp', campaign } = params;
     const phone = this.normalizePhone(rawPhone);
 
-    // 0. Routage prioritaire vers le module Canal+ si le contact est un abonné en cours de renouvellement
+    // 0a. Verrou anti-doublon temps réel (évite les doubles webhooks concurrents @lid / @s.whatsapp.net)
+    const nowMs = Date.now();
+    for (const [k, ts] of this.recentInboundDedup.entries()) {
+      if (nowMs - ts > 30_000) this.recentInboundDedup.delete(k);
+    }
+    const contentDedupKey = `msg:${phone}:${text.trim().toLowerCase()}`;
+    const idDedupKey = whatsappMessageId ? `id:${whatsappMessageId}` : null;
+    if (
+      (idDedupKey && this.recentInboundDedup.has(idDedupKey)) ||
+      (this.recentInboundDedup.has(contentDedupKey) && nowMs - (this.recentInboundDedup.get(contentDedupKey) || 0) < 8000)
+    ) {
+      console.log(`[Anti-doublon] Webhook concurrent/dupliqué ignoré pour ${phone} (${whatsappMessageId || 'no-id'}).`);
+      return { duplicate: true };
+    }
+    if (idDedupKey) this.recentInboundDedup.set(idDedupKey, nowMs);
+    this.recentInboundDedup.set(contentDedupKey, nowMs);
+
+    // 0b. Anti-doublon base (Message + CanalMessage)
+    if (whatsappMessageId) {
+      const [existingLeadMsg, existingCanalMsg] = await Promise.all([
+        prisma.message.findUnique({ where: { whatsappMessageId } }),
+        prisma.canalMessage.findUnique({ where: { whatsappMessageId } }).catch(() => null),
+      ]);
+      if (existingLeadMsg || existingCanalMsg) {
+        console.log(`[Anti-doublon] Message ${whatsappMessageId} déjà traité, ignoré.`);
+        return { duplicate: true };
+      }
+    }
+
+    // 0c. Routage Canal+ (prioritaire, et exclusif si CANAL_ONLY_MODE !== 'false')
+    const canalOnlyMode = env.CANAL_ONLY_MODE !== 'false';
     try {
       const { subscriptionsService } = await import('../subscriptions/subscriptions.service.js');
       const canalRes = await subscriptionsService.handleSubscriberInbound({
         phone,
+        whatsappLid,
+        pushName,
         text,
         whatsappMessageId,
+        createIfMissing: canalOnlyMode,
+        handleOutsideWindow: canalOnlyMode,
       });
-      if (canalRes.handled) {
+      if (canalRes.handled || canalOnlyMode) {
         return { duplicate: false, processedByAI: false, handledByCanalPlus: true, intent: canalRes.intent };
       }
     } catch (err: any) {
@@ -373,16 +409,8 @@ export class WhatsAppService {
       if (!String(err?.message || '').includes('does not exist')) {
         console.warn('[WhatsApp -> Canal+] Erreur routage abonné:', err?.message || err);
       }
-    }
-
-    // 1. Anti-doublon strict (Critère d'acceptation #1)
-    if (whatsappMessageId) {
-      const existingMessage = await prisma.message.findUnique({
-        where: { whatsappMessageId },
-      });
-      if (existingMessage) {
-        console.log(`[Anti-doublon] Message ${whatsappMessageId} déjà traité, ignoré.`);
-        return { duplicate: true };
+      if (canalOnlyMode) {
+        return { duplicate: false, processedByAI: false, handledByCanalPlus: false };
       }
     }
 

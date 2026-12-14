@@ -64,6 +64,7 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
         }
 
         let rawPhone = '';
+        let originalLid: string | undefined = undefined;
         let text = '';
         let whatsappMessageId: string | undefined = undefined;
         let pushName: string | undefined = undefined;
@@ -88,6 +89,7 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
 
           // RÉSOLUTION LID améliorée (5 sources de résolution par ordre de fiabilité)
           if (rawPhone.includes('@lid')) {
+            originalLid = rawPhone;
             console.log(`[Webhook] LID détecté: ${rawPhone}`);
             // LOG DIAGNOSTIC COMPLET pour identifier les champs disponibles avec cette version d'Evolution API
             console.log(`[Webhook] LID DIAGNOSTIC — key:`, JSON.stringify(key));
@@ -178,6 +180,7 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
 
         await whatsAppService.handleInboundMessage({
           rawPhone,
+          whatsappLid: originalLid,
           text,
           whatsappMessageId,
           pushName,
