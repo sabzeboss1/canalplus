@@ -22,6 +22,7 @@ import {
   PhoneCall,
   Tv,
   Star,
+  Contact2,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/auth-context';
@@ -228,6 +229,14 @@ export const Layout: React.FC = () => {
       icon: Star,
       badge: 'E-Réputation',
       badgeColor: 'bg-amber-500/20 text-amber-300',
+      adminOnly: false,
+    },
+    {
+      to: '/status-contacts',
+      label: 'Statuts & Contacts',
+      icon: Contact2,
+      badge: 'vCard',
+      badgeColor: 'bg-sky-500/20 text-sky-300',
       adminOnly: false,
     },
     {

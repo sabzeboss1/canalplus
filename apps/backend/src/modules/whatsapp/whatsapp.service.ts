@@ -1024,6 +1024,183 @@ export class WhatsAppService {
     return { message, lead: updatedLead };
   }
 
+  public formatEvolutionTarget(phone: string): string {
+    let target = phone.includes('@lid')
+      ? phone
+      : phone.includes('@s.whatsapp.net')
+      ? phone.split('@')[0].replace(/[^\d]/g, '')
+      : phone.replace(/[^\d]/g, '');
+
+    if ((target.startsWith('06') || target.startsWith('07')) && target.length === 10) {
+      target = '33' + target.substring(1);
+    }
+    if (target.startsWith('6') && target.length === 9) {
+      target = '237' + target;
+    }
+    return target;
+  }
+
+  /**
+   * Envoie un média / fichier (document PDF, image, audio, vidéo, .vcf) via Evolution API v2.
+   * Envoie d'abord en Base64 brut (format attendu par Evolution v2.3.x), avec fallback Data URI si 400.
+   */
+  public async sendWhatsAppMedia(params: {
+    phone: string;
+    mediaBase64OrUrl: string;
+    mediatype: 'document' | 'image' | 'video' | 'audio';
+    mimetype: string;
+    fileName: string;
+    caption?: string;
+  }): Promise<any> {
+    const target = this.formatEvolutionTarget(params.phone);
+    if (!target.includes('@lid') && target.length < 8) {
+      return { simulated: true, error: 'Numéro invalide', fileName: params.fileName };
+    }
+
+    const isUrl = /^https?:\/\//i.test(params.mediaBase64OrUrl);
+    const rawBase64 = isUrl
+      ? params.mediaBase64OrUrl
+      : params.mediaBase64OrUrl.replace(/^data:[^;]+;base64,/i, '').trim();
+    const url = `${env.EVOLUTION_API_URL}/message/sendMedia/${env.EVOLUTION_INSTANCE_NAME}`;
+
+    const postMedia = async (mediaValue: string) => {
+      const response = await axios.post(
+        url,
+        {
+          number: target,
+          mediatype: params.mediatype,
+          mimetype: params.mimetype,
+          caption: params.caption || '',
+          fileName: params.fileName,
+          media: mediaValue,
+        },
+        {
+          headers: {
+            apikey: env.EVOLUTION_API_KEY,
+            'Content-Type': 'application/json',
+          },
+          timeout: 45000,
+          maxBodyLength: 35 * 1024 * 1024,
+        }
+      );
+      return response.data;
+    };
+
+    try {
+      console.log(`[WhatsApp API] Envoi média "${params.fileName}" (${params.mediatype}) à ${target}...`);
+      const data = await postMedia(rawBase64);
+      console.log(`✓ [WhatsApp API] Média "${params.fileName}" délivré à ${target}`);
+      return data;
+    } catch (err: any) {
+      const status = err?.response?.status;
+      if (!isUrl && status === 400) {
+        try {
+          const dataUri = `data:${params.mimetype};base64,${rawBase64}`;
+          const retryData = await postMedia(dataUri);
+          console.log(`✓ [WhatsApp API] Média "${params.fileName}" délivré via fallback Data URI à ${target}`);
+          return retryData;
+        } catch (retryErr: any) {
+          console.warn(
+            `✗ [WhatsApp API] Échec envoi média "${params.fileName}" à ${params.phone}:`,
+            JSON.stringify(retryErr?.response?.data || retryErr?.message)
+          );
+          return {
+            simulated: true,
+            fileName: params.fileName,
+            error: retryErr?.response?.data?.message || retryErr?.message,
+          };
+        }
+      }
+      console.warn(
+        `✗ [WhatsApp API] Échec envoi média "${params.fileName}" à ${params.phone}:`,
+        JSON.stringify(err?.response?.data || err?.message)
+      );
+      return {
+        simulated: true,
+        fileName: params.fileName,
+        error: err?.response?.data?.message || err?.message,
+      };
+    }
+  }
+
+  /**
+   * Envoie une carte de contact WhatsApp cliquable (/message/sendContact) avec fallback .vcf.
+   */
+  public async sendWhatsAppContact(params: {
+    phone: string;
+    fullName: string;
+    contactPhone: string;
+    organization?: string;
+    email?: string;
+  }): Promise<any> {
+    const target = this.formatEvolutionTarget(params.phone);
+    if (!target.includes('@lid') && target.length < 8) {
+      return { simulated: true, error: 'Numéro destinataire invalide' };
+    }
+
+    const contactDigits = this.formatEvolutionTarget(params.contactPhone).replace(/\D/g, '');
+    if (contactDigits.length < 8) {
+      return { simulated: true, error: 'Numéro de fiche contact invalide' };
+    }
+
+    const url = `${env.EVOLUTION_API_URL}/message/sendContact/${env.EVOLUTION_INSTANCE_NAME}`;
+    const contactObj: Record<string, any> = {
+      fullName: params.fullName,
+      wuid: `${contactDigits}@s.whatsapp.net`,
+      phoneNumber: `+${contactDigits}`,
+    };
+    if (params.organization) contactObj.organization = params.organization;
+    if (params.email) contactObj.email = params.email;
+
+    try {
+      const res = await axios.post(
+        url,
+        { number: target, contact: [contactObj] },
+        {
+          headers: { apikey: env.EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+          timeout: 15000,
+        }
+      );
+      console.log(`✓ [WhatsApp API] Fiche contact "${params.fullName}" envoyée à ${target}`);
+      return res.data;
+    } catch (err: any) {
+      // Fallback 1 : wuid sans @s.whatsapp.net (selon sous-version Evolution v2)
+      try {
+        const res2 = await axios.post(
+          url,
+          { number: target, contact: [{ ...contactObj, wuid: contactDigits }] },
+          {
+            headers: { apikey: env.EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+            timeout: 15000,
+          }
+        );
+        return res2.data;
+      } catch {
+        // Fallback 2 : envoi d'un fichier .vcf vCard via sendWhatsAppMedia
+        const vcf = [
+          'BEGIN:VCARD',
+          'VERSION:3.0',
+          `FN:${params.fullName}`,
+          params.organization ? `ORG:${params.organization}` : '',
+          `TEL;TYPE=CELL:+${contactDigits}`,
+          params.email ? `EMAIL:${params.email}` : '',
+          'END:VCARD',
+        ]
+          .filter(Boolean)
+          .join('\r\n');
+        const vcfBase64 = Buffer.from(vcf, 'utf8').toString('base64');
+        return this.sendWhatsAppMedia({
+          phone: params.phone,
+          mediaBase64OrUrl: vcfBase64,
+          mediatype: 'document',
+          mimetype: 'text/vcard',
+          fileName: `${params.fullName.replace(/[^a-zA-Z0-9_-]+/g, '_')}.vcf`,
+          caption: `📇 Fiche contact : ${params.fullName}`,
+        });
+      }
+    }
+  }
+
   /**
    * Envoie un catalogue ou brochure PDF via WhatsApp (Evolution API)
    * et l'enregistre en base de données avec messageType = "document".
@@ -1040,52 +1217,14 @@ export class WhatsAppService {
     const { base64DataUri, item } = catalogService.getCatalogBase64(catalogIdOrCategory);
     const caption = customCaption || item.caption;
 
-    // Normalisation de la cible téléphonique
-    let target = phone.includes('@lid')
-      ? phone
-      : phone.includes('@s.whatsapp.net')
-        ? phone.split('@')[0].replace(/[^\d]/g, '')
-        : phone.replace(/[^\d]/g, '');
-
-    if ((target.startsWith('06') || target.startsWith('07')) && target.length === 10) {
-      target = '33' + target.substring(1);
-    }
-    if (target.startsWith('6') && target.length === 9) {
-      target = '237' + target;
-    }
-
-    const url = `${env.EVOLUTION_API_URL}/message/sendMedia/${env.EVOLUTION_INSTANCE_NAME}`;
-
-    let result: any = null;
-    try {
-      console.log(`[WhatsApp API] Envoi document PDF "${item.fileName}" à ${target}...`);
-      const response = await axios.post(
-        url,
-        {
-          number: target,
-          mediatype: 'document',
-          mimetype: 'application/pdf',
-          caption: caption,
-          fileName: item.fileName,
-          media: base64DataUri,
-        },
-        {
-          headers: {
-            apikey: env.EVOLUTION_API_KEY,
-            'Content-Type': 'application/json',
-          },
-          timeout: 15000,
-        }
-      );
-      console.log(`✓ [WhatsApp API] Document PDF délivré à ${target}`);
-      result = response.data;
-    } catch (err: any) {
-      console.warn(
-        `✗ [WhatsApp API] Échec envoi document à ${phone} (simulation locale active):`,
-        err.response?.data || err.message
-      );
-      result = { simulated: true, fileName: item.fileName, message: 'Document enregistré localement' };
-    }
+    const result = await this.sendWhatsAppMedia({
+      phone,
+      mediaBase64OrUrl: base64DataUri,
+      mediatype: 'document',
+      mimetype: 'application/pdf',
+      fileName: item.fileName,
+      caption,
+    });
 
     // Enregistrement en base de données comme message de type 'document'
     const docMessage = await prisma.message.create({

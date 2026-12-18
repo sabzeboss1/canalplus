@@ -28,6 +28,7 @@ import { subscriptionsService } from './modules/subscriptions/subscriptions.serv
 import { DEFAULT_CANAL_SETTINGS } from './modules/subscriptions/subscriptions.settings.js';
 import { reviewsRoutes } from './modules/reviews/reviews.controller.js';
 import { reviewsService } from './modules/reviews/reviews.service.js';
+import { contactsRoutes } from './modules/contacts/contacts.controller.js';
 import { closingService } from './modules/leads/closing.service.js';
 import { backupService } from './modules/settings/backup.service.js';
 import { hashPassword } from './plugins/auth.js';
@@ -95,6 +96,7 @@ async function bootstrap() {
     await fastify.register(followUpsRoutes);
     await fastify.register(subscriptionsRoutes);
     await fastify.register(reviewsRoutes);
+    await fastify.register(contactsRoutes);
 
     // Démarrage du planificateur de relances
     followUpsService.start();

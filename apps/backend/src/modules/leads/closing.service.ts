@@ -590,6 +590,25 @@ export class ClosingService {
           })
         )
         .catch(() => undefined);
+
+      // Envoi non bloquant (1 fois par client) de la fiche contact pour les Statuts WhatsApp
+      if (!updated.contactCardSentAt) {
+        Promise.all([
+          import('../contacts/contacts.settings.js'),
+          import('../contacts/contacts.service.js'),
+        ])
+          .then(async ([{ getContactCardSettings }, { contactsService }]) => {
+            const cfg = await getContactCardSettings();
+            if (cfg.enabled && cfg.autoSendAfterLeadConversion && cfg.businessPhone?.trim()) {
+              await contactsService.sendContactCard({
+                phone: updated.realPhone || updated.phone,
+                fullName: `${updated.firstName || ''} ${updated.lastName || ''}`.trim() || 'Client',
+                settingsOverride: cfg,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
     }
 
     return updated;

@@ -22,6 +22,7 @@ import {
   CalendarX2,
   Rocket,
   Bot,
+  Paperclip,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth-context';
@@ -67,6 +68,7 @@ export const Subscriptions: React.FC = () => {
   const { isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const [tab, setTab] = useState<
     'all' | 'expiring' | 'ready_to_pay' | 'dates_unknown' | 'expired' | 'renewed' | 'settings'
@@ -369,6 +371,27 @@ export const Subscriptions: React.FC = () => {
     } catch (err: any) {
       notify('err', err?.response?.data?.error || 'Envoi impossible');
     }
+  };
+
+  const handleSendManualMedia = async (file: File) => {
+    if (!drawerSubId) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await api.post(`/api/subscriptions/${drawerSubId}/media`, {
+          fileBase64: reader.result,
+          fileName: file.name,
+          mimetype: file.type || 'application/octet-stream',
+        });
+        if (res.data?.simulated) {
+          notify('err', res.data?.error || 'Envoi fichier impossible (WhatsApp déconnecté ou erreur Evolution API)');
+        }
+        refetchDrawer();
+      } catch (err: any) {
+        notify('err', err?.response?.data?.error || 'Erreur envoi fichier');
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleDeleteSub = async (id: string) => {
@@ -1305,7 +1328,26 @@ export const Subscriptions: React.FC = () => {
               )}
             </div>
 
-            <form onSubmit={handleSendManualMsg} className="p-3 border-t border-slate-800 flex gap-2">
+            <form onSubmit={handleSendManualMsg} className="p-3 border-t border-slate-800 flex gap-2 items-center">
+              <input
+                ref={mediaInputRef}
+                type="file"
+                accept=".pdf,image/*,video/*,audio/*,.doc,.docx,.xls,.xlsx"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleSendManualMedia(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                title="Envoyer un fichier (PDF, image, reçu...)"
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
               <input
                 value={manualReply}
                 onChange={(e) => setManualReply(e.target.value)}

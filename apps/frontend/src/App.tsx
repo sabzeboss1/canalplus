@@ -11,6 +11,7 @@ import { LeadDetail } from './pages/LeadDetail';
 import { FollowUps } from './pages/FollowUps';
 import { Subscriptions } from './pages/Subscriptions';
 import { Reviews } from './pages/Reviews';
+import { ContactsStatus } from './pages/ContactsStatus';
 import { Tasks } from './pages/Tasks';
 import { Reports } from './pages/Reports';
 import { Settings } from './pages/Settings';
@@ -75,6 +76,7 @@ export const App: React.FC = () => {
               <Route path="followups" element={<FollowUps />} />
               <Route path="subscriptions" element={<Subscriptions />} />
               <Route path="reviews" element={<Reviews />} />
+              <Route path="status-contacts" element={<ContactsStatus />} />
               <Route
                 path="simulator"
                 element={

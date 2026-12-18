@@ -70,6 +70,11 @@ model Lead {
   lastInboundAt         DateTime?
   lastOutboundAt        DateTime?
 
+  // ── Module Statuts WhatsApp & Fiche Contact ──
+  contactCardSentAt     DateTime?
+  savedInPhone          Boolean   @default(false)
+  savedInPhoneAt        DateTime?
+
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -261,6 +266,9 @@ model CanalSubscriber {
   onboardingStatus       String              @default("NOT_SENT") // NOT_SENT | PENDING_CONFIRMATION | CONFIRMED | DECLINED
   onboardingSentAt       DateTime?
   whatsappVerified       Boolean?            // null = non vérifié | true = WhatsApp actif | false = inexistant
+  contactCardSentAt      DateTime?
+  savedInPhone           Boolean             @default(false)
+  savedInPhoneAt         DateTime?
   lastInboundAt          DateTime?
   lastOutboundAt         DateTime?
   assignedAgentId        String?
@@ -402,4 +410,25 @@ model ReviewRequest {
   @@index([phone])
   @@index([status, scheduledAt])
   @@index([campaignId])
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODULE CONTACTS & AUDIENCE STATUTS WHATSAPP (vCard / Export .vcf)
+// ═══════════════════════════════════════════════════════════════════════════
+
+model StatusContact {
+  id                String    @id @default(cuid())
+  phone             String    @unique
+  realPhone         String?
+  whatsappLid       String?
+  fullName          String
+  source            String    @default("MANUAL") // MANUAL | IMPORT | LEAD | CANAL_SUBSCRIBER
+  contactCardSentAt DateTime?
+  savedInPhone      Boolean   @default(false)
+  savedInPhoneAt    DateTime?
+  optOut            Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([savedInPhone, contactCardSentAt])
 }

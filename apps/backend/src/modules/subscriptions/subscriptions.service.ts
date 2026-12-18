@@ -1571,7 +1571,68 @@ export class SubscriptionsService {
       await prisma.canalSubscriber.update({ where: { id: subscriber.id }, data: { lastOutboundAt: new Date() } });
     }
 
+    // Envoi différé (1 fois par client) de la fiche contact pour les Statuts WhatsApp
+    if (detected.intent !== 'REFUSED' && !subscriber.contactCardSentAt && !subscriber.optOut) {
+      setTimeout(() => {
+        Promise.all([
+          import('../contacts/contacts.settings.js'),
+          import('../contacts/contacts.service.js'),
+        ])
+          .then(async ([{ getContactCardSettings }, { contactsService }]) => {
+            const cfg = await getContactCardSettings();
+            if (cfg.enabled && cfg.autoSendAfterCanalReply && cfg.businessPhone?.trim()) {
+              await contactsService.sendContactCard({
+                phone: subscriber.realPhone || subscriber.phone,
+                fullName: subscriber.fullName,
+                settingsOverride: cfg,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }, 8000);
+    }
+
     return { handled: true, intent: detected.intent, subscriptionId: activeSub.id };
+  }
+
+  public async sendManualSubscriberMedia(
+    subscriptionId: string,
+    params: {
+      fileBase64: string;
+      fileName: string;
+      mimetype: string;
+      mediatype: 'document' | 'image' | 'video' | 'audio';
+      caption?: string;
+    },
+    agentId: string
+  ) {
+    const sub = await prisma.canalSubscription.findUnique({
+      where: { id: subscriptionId },
+      include: { subscriber: true },
+    });
+    if (!sub) throw new Error('Abonnement introuvable');
+
+    const res = await whatsAppService.sendWhatsAppMedia({
+      phone: sub.subscriber.phone,
+      mediaBase64OrUrl: params.fileBase64,
+      mediatype: params.mediatype,
+      mimetype: params.mimetype,
+      fileName: params.fileName,
+      caption: params.caption,
+    });
+
+    const msg = await prisma.canalMessage.create({
+      data: {
+        subscriberId: sub.subscriberId,
+        subscriptionId: sub.id,
+        direction: 'outbound',
+        messageType: params.mediatype,
+        content: `📎 *${params.fileName}*${params.caption ? `\n${params.caption}` : ''}`,
+        sentByAgentId: agentId,
+      },
+    });
+    await prisma.canalSubscriber.update({ where: { id: sub.subscriberId }, data: { lastOutboundAt: new Date() } });
+    return { message: msg, simulated: Boolean(res?.simulated), error: res?.error };
   }
 
   public async sendManualSubscriberMessage(subscriptionId: string, content: string, agentId: string) {

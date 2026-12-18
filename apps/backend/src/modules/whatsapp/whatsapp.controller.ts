@@ -66,6 +66,7 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
         let rawPhone = '';
         let originalLid: string | undefined = undefined;
         let text = '';
+        let messageType = 'text';
         let whatsappMessageId: string | undefined = undefined;
         let pushName: string | undefined = undefined;
         let fromMe = false;
@@ -132,6 +133,21 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
             msg.templateButtonReplyMessage?.selectedDisplayText ||
             '';
 
+          if (msg.imageMessage) {
+            messageType = 'image';
+            if (!text) text = '[Image / Capture envoyée par le client]';
+          } else if (msg.documentMessage) {
+            messageType = 'document';
+            const docName = msg.documentMessage.fileName || 'document';
+            if (!text) text = `[Document envoyé : ${docName}]`;
+          } else if (msg.audioMessage) {
+            messageType = 'audio';
+            if (!text) text = '[Message vocal envoyé par le client]';
+          } else if (msg.videoMessage) {
+            messageType = 'video';
+            if (!text) text = '[Vidéo envoyée par le client]';
+          }
+
           // LOG : contenu du message extrait
           console.log(`[Webhook] Message extrait: text="${text ? text.substring(0, 80) : '(vide)'}", messageKeys=${JSON.stringify(Object.keys(msg))}`);
 
@@ -184,6 +200,7 @@ export async function whatsappRoutes(fastify: FastifyInstance) {
           text,
           whatsappMessageId,
           pushName,
+          messageType,
           source,
           campaign,
         });

@@ -262,5 +262,39 @@ export async function subscriptionsRoutes(fastify: FastifyInstance) {
         }
       }
     );
+
+    protectedRoutes.post(
+      '/api/subscriptions/:id/media',
+      async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const body: any = request.body || {};
+        if (!body.fileBase64 || !body.fileName) {
+          return reply.status(400).send({ error: 'fileBase64 et fileName requis' });
+        }
+        try {
+          const mimetype = String(body.mimetype || 'application/octet-stream');
+          const mediatype: 'document' | 'image' | 'video' | 'audio' = mimetype.startsWith('image/')
+            ? 'image'
+            : mimetype.startsWith('video/')
+            ? 'video'
+            : mimetype.startsWith('audio/')
+            ? 'audio'
+            : 'document';
+          const res = await subscriptionsService.sendManualSubscriberMedia(
+            request.params.id,
+            {
+              fileBase64: String(body.fileBase64),
+              fileName: String(body.fileName),
+              mimetype,
+              mediatype,
+              caption: body.caption ? String(body.caption) : undefined,
+            },
+            request.user?.userId || 'system'
+          );
+          return reply.send(res);
+        } catch (err: any) {
+          return reply.status(400).send({ error: err?.message || 'Envoi fichier impossible' });
+        }
+      }
+    );
   });
 }
