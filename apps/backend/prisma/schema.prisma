@@ -351,3 +351,55 @@ model CanalMessage {
 
   @@index([subscriberId, createdAt])
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODULE AVIS CLIENTS & E-RÉPUTATION (Google Avis & Trustpilot)
+// Indépendant, utilisable seul (Excel / Manuel) ou déclenché post-achat / Canal+
+// ═══════════════════════════════════════════════════════════════════════════
+
+model ReviewCampaign {
+  id           String          @id @default(cuid())
+  name         String
+  platformMode String          @default("ROTATION") // GOOGLE | TRUSTPILOT | ROTATION
+  flowMode     String          @default("TWO_STEP") // TWO_STEP | DIRECT
+  status       String          @default("RUNNING")  // DRAFT | RUNNING | PAUSED | COMPLETED
+  maxPerDay    Int             @default(12)
+  totalTargets Int             @default(0)
+  createdById  String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  requests     ReviewRequest[]
+}
+
+model ReviewRequest {
+  id                String          @id @default(cuid())
+  campaignId        String?
+  campaign          ReviewCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  source            String          @default("MANUAL") // MANUAL | IMPORT | CAMPAIGN | CHAT_PURCHASE | CANAL_RENEWAL
+  sourceEntityId    String?
+  customerName      String
+  phone             String
+  realPhone         String?
+  whatsappLid       String?
+  platform          String          @default("GOOGLE") // GOOGLE | TRUSTPILOT
+  flowMode          String          @default("TWO_STEP") // TWO_STEP | DIRECT
+  shortCode         String          @unique
+  targetUrl         String
+  status            String          @default("PENDING") // PENDING | AWAITING_FEEDBACK | LINK_SENT | CLICKED | NEGATIVE_ALERT | SKIPPED | FAILED | OPTED_OUT
+  satisfactionScore Int?
+  feedbackText      String?
+  clickCount        Int             @default(0)
+  scheduledAt       DateTime        @default(now())
+  sentAt            DateTime?
+  linkSentAt        DateTime?
+  clickedAt         DateTime?
+  error             String?
+  createdById       String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([phone])
+  @@index([status, scheduledAt])
+  @@index([campaignId])
+}

@@ -26,6 +26,8 @@ import { followUpsService } from './modules/followups/followups.service.js';
 import { subscriptionsRoutes } from './modules/subscriptions/subscriptions.controller.js';
 import { subscriptionsService } from './modules/subscriptions/subscriptions.service.js';
 import { DEFAULT_CANAL_SETTINGS } from './modules/subscriptions/subscriptions.settings.js';
+import { reviewsRoutes } from './modules/reviews/reviews.controller.js';
+import { reviewsService } from './modules/reviews/reviews.service.js';
 import { closingService } from './modules/leads/closing.service.js';
 import { backupService } from './modules/settings/backup.service.js';
 import { hashPassword } from './plugins/auth.js';
@@ -92,11 +94,14 @@ async function bootstrap() {
     await fastify.register(catalogRoutes);
     await fastify.register(followUpsRoutes);
     await fastify.register(subscriptionsRoutes);
+    await fastify.register(reviewsRoutes);
 
     // Démarrage du planificateur de relances
     followUpsService.start();
     // Démarrage du planificateur Canal+ (notifications J-4 / J-3 / J-1 / J+1)
     subscriptionsService.start();
+    // Démarrage du planificateur d'avis Google / Trustpilot
+    reviewsService.start();
 
     // Planificateur de notifications des tâches To-Do List des closers (toutes les 60s)
     setInterval(() => {

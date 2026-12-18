@@ -21,6 +21,7 @@ import {
   FileBarChart,
   PhoneCall,
   Tv,
+  Star,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/auth-context';
@@ -142,12 +143,21 @@ export const Layout: React.FC = () => {
       });
     });
 
+    socket.on('review:negative_alert', (payload) => {
+      queryClient.invalidateQueries({ queryKey: ['reviews-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['reviews-requests'] });
+      setTaskToast({
+        title: payload?.message || 'Alerte avis client insatisfait',
+      });
+    });
+
     return () => {
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.off('lead:alert');
       socket.off('closer:notification');
       socket.off('canal:intent_detected');
+      socket.off('review:negative_alert');
     };
   }, [isAdmin, user?.id, queryClient]);
 
@@ -210,6 +220,14 @@ export const Layout: React.FC = () => {
         readyToPayCount > 0
           ? 'bg-emerald-500 text-slate-950 animate-pulse'
           : 'bg-sky-500/20 text-sky-300',
+      adminOnly: false,
+    },
+    {
+      to: '/reviews',
+      label: 'Avis Google & Trustpilot',
+      icon: Star,
+      badge: 'E-Réputation',
+      badgeColor: 'bg-amber-500/20 text-amber-300',
       adminOnly: false,
     },
     {

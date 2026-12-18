@@ -576,6 +576,22 @@ export class ClosingService {
     }
 
     emitLeadUpdated(updated);
+
+    // Déclenchement non bloquant d'une demande d'avis post-achat (strictement 1 fois par client)
+    if (!updated.optOut) {
+      import('../reviews/reviews.service.js')
+        .then(({ reviewsService }) =>
+          reviewsService.triggerPostActionReview({
+            source: 'CHAT_PURCHASE',
+            sourceEntityId: updated.id,
+            customerName: `${updated.firstName || ''} ${updated.lastName || ''}`.trim() || 'Client',
+            phone: updated.realPhone || updated.phone,
+            whatsappLid: updated.whatsappLid,
+          })
+        )
+        .catch(() => undefined);
+    }
+
     return updated;
   }
 

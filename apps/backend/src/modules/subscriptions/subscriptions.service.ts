@@ -668,6 +668,22 @@ export class SubscriptionsService {
       .catch(() => undefined);
 
     emitCanalUpdated(this.enrichSubscription(nextCycle));
+
+    // Déclenchement non bloquant d'une demande d'avis post-réabonnement (strictement 1 fois par client)
+    if (!current.subscriber.optOut) {
+      import('../reviews/reviews.service.js')
+        .then(({ reviewsService }) =>
+          reviewsService.triggerPostActionReview({
+            source: 'CANAL_RENEWAL',
+            sourceEntityId: nextCycle.id,
+            customerName: current.subscriber.fullName,
+            phone: current.subscriber.realPhone || current.subscriber.phone,
+            whatsappLid: current.subscriber.whatsappLid,
+          })
+        )
+        .catch(() => undefined);
+    }
+
     return {
       archived: archivedOld,
       renewedSubscription: this.enrichSubscription(nextCycle),

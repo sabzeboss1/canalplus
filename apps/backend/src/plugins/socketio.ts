@@ -86,3 +86,22 @@ export function emitCanalIntentAlert(payload: {
     ioInstance.emit('canal:intent_detected', payload);
   }
 }
+
+export function emitReviewUpdated(review: any) {
+  if (ioInstance) {
+    ioInstance.emit('review:updated', review);
+  }
+}
+
+export function emitReviewNegativeAlert(payload: {
+  reviewId: string;
+  customerName: string;
+  phone: string;
+  score?: number | null;
+  feedbackText?: string | null;
+  message: string;
+}) {
+  if (ioInstance) {
+    ioInstance.emit('review:negative_alert', payload);
+  }
+}

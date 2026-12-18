@@ -388,6 +388,23 @@ export class WhatsAppService {
       }
     }
 
+    // 0b-bis. Routage prioritaire vers le module Avis Google / Trustpilot si le client répond à une prise de température
+    try {
+      const { reviewsService } = await import('../reviews/reviews.service.js');
+      const reviewRes = await reviewsService.handleInboundReviewReply({
+        phone,
+        whatsappLid,
+        text,
+      });
+      if (reviewRes.handled) {
+        return { duplicate: false, processedByAI: false, handledByReviews: true, sentiment: reviewRes.sentiment };
+      }
+    } catch (err: any) {
+      if (!String(err?.message || '').includes('does not exist')) {
+        console.warn('[WhatsApp -> Avis] Erreur routage avis:', err?.message || err);
+      }
+    }
+
     // 0c. Routage Canal+ (prioritaire, et exclusif si CANAL_ONLY_MODE !== 'false')
     const canalOnlyMode = env.CANAL_ONLY_MODE !== 'false';
     try {
